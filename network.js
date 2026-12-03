@@ -133,32 +133,73 @@ out;`;
   const ptKey = p => p[0] + ',' + p[1];
   const reverseParts = parts => parts.slice().reverse().map(s => s.slice().reverse());
 
-  // Gives every track a consistent direction along connected stretches, so
-  // that "left of" and "right of" (used for the side-by-side offsets) mean the
-  // same thing on neighbouring tracks.
+  // Gives every track a direction, so that "left of" and "right of" (used for
+  // the side-by-side offsets) mean the same thing on neighbouring tracks and on
+  // both tracks of a double-track line. Tracks are chained between junctions;
+  // each chain then points roughly north-east (whichever way is closer).
   function orientWays(wayGeo) {
     const at = new Map();
     const ends = id => { const g = wayGeo.get(id); return [ptKey(g[0][0]), ptKey(g[g.length - 1][g[g.length - 1].length - 1])]; };
     for (const id of wayGeo.keys()) for (const k of ends(id)) { if (!at.has(k)) at.set(k, []); at.get(k).push(id); }
+    const plain = k => (at.get(k) || []).length === 2; // not a junction or a line end
     const done = new Set();
     for (const start of wayGeo.keys()) {
       if (done.has(start)) continue;
       done.add(start);
-      const stack = [start];
+      const stack = [start], chain = [start];
       while (stack.length) {
         const id = stack.pop();
         const [a, b] = ends(id);
         // Neighbours at my end should start there; at my start they should end there.
         for (const [k, wantStart] of [[b, true], [a, false]]) {
-          for (const nb of at.get(k) || []) {
+          if (!plain(k)) continue;
+          for (const nb of at.get(k)) {
             if (done.has(nb)) continue;
             const [na] = ends(nb);
             if ((na === k) !== wantStart) wayGeo.set(nb, reverseParts(wayGeo.get(nb)));
-            done.add(nb); stack.push(nb);
+            done.add(nb); stack.push(nb); chain.push(nb);
           }
         }
       }
+      let dx = 0, dy = 0;
+      for (const id of chain) {
+        const g = wayGeo.get(id), p = g[0][0], q = g[g.length - 1][g[g.length - 1].length - 1];
+        dx += (q[0] - p[0]) * Math.cos(p[1] * Math.PI / 180); dy += q[1] - p[1];
+      }
+      if (dx * 0.8 + dy * 0.6 < 0) for (const id of chain) wayGeo.set(id, reverseParts(wayGeo.get(id)));
     }
+  }
+
+  // Order in which lines sit side by side. Lines that run together a lot are
+  // placed next to each other, so where a bundle splits, each group leaves
+  // from its own side instead of lines crossing over.
+  function bundleOrder(lines, wayLines) {
+    const shared = new Map(), total = new Map();
+    const bump = (m, k, v) => m.set(k, (m.get(k) || 0) + v);
+    for (const keys of wayLines.values()) {
+      const ks = [...keys];
+      for (const a of ks) { bump(total, a, 1); for (const b of ks) if (a !== b) bump(shared, a + '\u0000' + b, 1); }
+    }
+    const order = [];
+    const byMode = [...lines.values()].sort((a, b) => M[b.mode].sort - M[a.mode].sort || naturalRef(a, b) || a.key.localeCompare(b.key));
+    const left = new Set(byMode.map(l => l.key));
+    while (left.size) {
+      // start a new run with the busiest remaining line of the first remaining mode
+      const mode = byMode.find(l => left.has(l.key)).mode;
+      let cur = byMode.filter(l => left.has(l.key) && l.mode === mode).sort((a, b) => (total.get(b.key) || 0) - (total.get(a.key) || 0))[0].key;
+      for (;;) {
+        order.push(cur); left.delete(cur);
+        let best = null, bestN = 0;
+        for (const l of byMode) {
+          if (!left.has(l.key)) continue;
+          const n = shared.get(cur + '\u0000' + l.key) || 0;
+          if (n > bestN) { best = l.key; bestN = n; }
+        }
+        if (!best) break;
+        cur = best;
+      }
+    }
+    return order;
   }
 
   const naturalRef = (a, b) => (a.ref || a.name).localeCompare(b.ref || b.name, undefined, { numeric: true, sensitivity: 'base' });
@@ -231,14 +272,18 @@ out;`;
     // 3) Lines that share a track are drawn side by side: each line gets an
     //    offset slot on every track it uses (…, -1, 0, 1, … or ±0.5, ±1.5, …).
     orientWays(wayGeo);
-    const order = [...lines.values()].sort((a, b) => M[b.mode].sort - M[a.mode].sort || naturalRef(a, b) || a.key.localeCompare(b.key));
-    const rank = new Map(order.map((l, i) => [l.key, i]));
+    const rank = new Map(bundleOrder(lines, wayLines).map((k, i) => [k, i]));
     const groups = new Map(); // key|off -> parts
     for (const [wid, keys] of wayLines) {
       const ks = [...keys].sort((a, b) => rank.get(a) - rank.get(b));
       const parts = wayGeo.get(wid);
-      ks.forEach((k, i) => {
-        const off = i - (ks.length - 1) / 2;
+      // "Other regional rail" is hidden by default, so it doesn't take a slot
+      // in the bundle: it sits next to it instead.
+      const main = ks.filter(k => lines.get(k).mode !== 'regional'), reg = ks.filter(k => lines.get(k).mode === 'regional');
+      const slot = new Map(main.map((k, i) => [k, i - (main.length - 1) / 2]));
+      reg.forEach((k, i) => slot.set(k, main.length ? (main.length - 1) / 2 + 1 + i : i - (reg.length - 1) / 2));
+      ks.forEach(k => {
+        const off = slot.get(k);
         const g = k + '\u0000' + off;
         if (!groups.has(g)) groups.set(g, []);
         groups.get(g).push(...parts);
