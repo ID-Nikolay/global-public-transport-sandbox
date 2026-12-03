@@ -204,7 +204,31 @@ out;`;
 
   const naturalRef = (a, b) => (a.ref || a.name).localeCompare(b.ref || b.name, undefined, { numeric: true, sensitivity: 'base' });
 
-  function processData(json) {
+  // Existing station (railway=station/halt) and the kind of line it serves.
+  function stationKind(t) {
+    if (!/^(station|halt)$/.test(t.railway || '')) return null;
+    if (t.train === 'yes' || t.station === 'train') return 'rail';
+    if (t.station === 'subway' || t.subway === 'yes') return 'metro';
+    if (t.station === 'light_rail' || t.light_rail === 'yes') return 'lightrail';
+    if (t.station === 'tram' || t.tram === 'yes' && t.train !== 'yes') return 'tram';
+    return 'rail';
+  }
+
+  // Metres between point p and segment a-b (all [lon, lat]).
+  function distToSeg(p, a, b) {
+    const k = Math.cos(p[1] * Math.PI / 180) * 111320, m = 111320;
+    const ax = (a[0] - p[0]) * k, ay = (a[1] - p[1]) * m, bx = (b[0] - p[0]) * k, by = (b[1] - p[1]) * m;
+    const dx = bx - ax, dy = by - ay, l = dx * dx + dy * dy;
+    const t = l ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / l)) : 0;
+    return Math.hypot(ax + t * dx, ay + t * dy);
+  }
+
+  // opts.sbahnTracks: names of construction / planned tracks that belong to the
+  // S-Bahn (set per city in cities.js), e.g. ['Verbindungsbahn'] in Vienna.
+  function processData(json, opts) {
+    opts = opts || {};
+    const sbahnTrack = new RegExp('S-Bahn|Stammstrecke' + (opts.sbahnTracks || []).map(n => '|' + n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join(''), 'i');
+    const stopless = new Set();       // planned lines without stops of their own
     const stopModes = new Map();   // node id -> Set(mode)
     const stopActive = new Set();  // node ids served by a line in service
     const stopPlan = new Map();    // node id -> status of the planned line serving it
@@ -250,8 +274,15 @@ out;`;
           else if (stopPlan.get(m.ref) !== 'construction') stopPlan.set(m.ref, info.status);
         }
       }
-      if (any) addLine(key, { mode, color, status: info.status, ref: t.ref || '', name: t.name || '', network: t.network || '', operator: t.operator || '' });
+      if (any) {
+        addLine(key, { mode, color, status: info.status, ref: t.ref || '', name: t.name || '', network: t.network || '', operator: t.operator || '' });
+        if (isPlanned(info.status) && !(r.members || []).some(m => m.type === 'node' && /^stop/.test(m.role || ''))) stopless.add(key);
+      }
     }
+    // Colour for planned S-Bahn tracks: the most common colour of the city's S-Bahn lines.
+    const sCount = new Map();
+    for (const L of lines.values()) if (L.mode === 'sbahn' && !L.status) sCount.set(L.color, (sCount.get(L.color) || 0) + 1);
+    const sbahnColor = [...sCount].sort((a, b) => b[1] - a[1]).map(x => x[0])[0] || M.sbahn.color;
 
     // 2) Planned / under-construction tracks that no route uses yet
     for (const w of json.elements) {
@@ -259,14 +290,17 @@ out;`;
       const t = w.tags || {};
       const info = plannedWay(t);
       if (!info) continue;
-      const mode = classify({ ...t, route: info.route, service: '' });
+      let mode = classify({ ...t, route: info.route, service: '' });
       if (!mode) continue;
+      if (mode === 'regional' && sbahnTrack.test(t.name || '')) mode = 'sbahn';
+      const color = mode === 'sbahn' ? sbahnColor : M[mode].color;
       const parts = toParts(w.geometry);
       if (!parts.length) continue;
       const name = t.name || (info.status === 'construction' ? 'Under construction' : 'Planned') + ' (' + M[mode].label + ')';
-      const key = mode + '|' + name + '|' + M[mode].color + '|' + info.status;
+      const key = mode + '|' + name + '|' + color + '|' + info.status;
       useWay('w' + w.id, parts, key);
-      addLine(key, { mode, color: M[mode].color, status: info.status, ref: '', name, network: '', operator: t.operator || '' });
+      addLine(key, { mode, color, status: info.status, ref: '', name, network: '', operator: t.operator || '' });
+      stopless.add(key);
     }
 
     // 3) Lines that share a track are drawn side by side: each line gets an
@@ -323,6 +357,27 @@ out;`;
       }
       const ps = plannedStation(n.tags);
       if (ps) { const c = addStop(n.tags.name, n.lat, n.lon, [ps.mode]); if (c.plan !== 'construction') c.plan = ps.status; }
+    }
+    // Planned lines without stops of their own (e.g. a track being rebuilt):
+    // existing stations right on the track become their stations.
+    const existing = nodes.filter(n => n.tags && n.tags.name && n.lat != null && !stopModes.has(n.id) && stationKind(n.tags));
+    if (existing.length && stopless.size) {
+      const wayKeys = new Map();
+      for (const [wid, keys] of wayLines) for (const k of keys) if (stopless.has(k)) { if (!wayKeys.has(k)) wayKeys.set(k, []); wayKeys.get(k).push(wid); }
+      for (const [k, wids] of wayKeys) {
+        const L = lines.get(k), want = L.mode === 'sbahn' || L.mode === 'regional' ? 'rail' : L.mode;
+        for (const n of existing) {
+          if (stationKind(n.tags) !== want) continue;
+          const p = [n.lon, n.lat];
+          if (p[0] < L.bbox[0] - 0.002 || p[0] > L.bbox[2] + 0.002 || p[1] < L.bbox[1] - 0.002 || p[1] > L.bbox[3] + 0.002) continue;
+          let near = false;
+          for (const wid of wids) {
+            for (const s of wayGeo.get(wid)) { for (let i = 1; i < s.length && !near; i++) near = distToSeg(p, s[i - 1], s[i]) < 120; if (near) break; }
+            if (near) break;
+          }
+          if (near) { const c = addStop(n.tags.name, n.lat, n.lon, [L.mode]); if (c.plan !== 'construction') c.plan = L.status; }
+        }
+      }
     }
     const stations = [];
     for (const [name, list] of byName) for (const c of list) {
