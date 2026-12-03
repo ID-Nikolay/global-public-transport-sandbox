@@ -29,9 +29,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 20
-      - name: Download networks from OpenStreetMap
+      - name: Install osmium
+        run: sudo apt-get update -q && sudo apt-get install -y -q osmium-tool
+      - name: Build city networks from OpenStreetMap
         env:
           CITIES: ${{ github.event.inputs.cities }}
+          TMP_DIR: ${{ runner.temp }}/osm
         run: node scripts/build-data.mjs
       - name: Save updated data
         run: |

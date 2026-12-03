@@ -26,6 +26,7 @@
       case 'light_rail': return 'lightrail';
       case 'tram': return 'tram';
       case 'train': {
+        if (/^(long_distance|high_speed|night|international|car_shuttle|tourism)$/.test(t.service || '')) return null;
         const txt = [t.ref, t.network, t.name, t.operator, t.brand].join(' ');
         if (/^(commuter|suburban)$/.test(t.service || '') || /^S\s?\d/i.test(t.ref || '') || COMMUTER_RX.test(txt)) return 'sbahn';
         return 'regional';

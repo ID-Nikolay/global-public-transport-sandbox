@@ -20,7 +20,7 @@ A browser-based public transport sandbox built on real maps, covering the whole 
 There's no server and no build step. It's a static website (`index.html`, `style.css`, `app.js`, `cities.js`) hosted on GitHub Pages.
 
 - Networks come from OpenStreetMap route relations (`route=train|subway|light_rail|tram`) via the public Overpass API.
-- Starter cities are prepared in advance: the **Update network data** workflow (GitHub → Actions) runs `scripts/build-data.mjs` every Monday, whenever `cities.js` changes, or when you start it by hand. It saves one file per city in `data/`, so those cities open instantly and don't depend on the busy public servers.
+- Starter cities are prepared in advance: the **Update network data** workflow (GitHub → Actions) downloads OpenStreetMap region files from Geofabrik, extracts the rail routes with osmium (`scripts/build-data.mjs`) every Monday, whenever `cities.js` changes, or when you start it by hand. It saves one file per city in `data/`, so those cities open instantly and don't depend on the busy public servers.
 - "Load networks in the current map view" asks Overpass live from your browser, so it works for any city.
 - Trains are sorted into "S-Bahn / commuter rail" or "Other regional rail" using the `service` tag, `S1`-style line numbers and known network names (RER, Overground, Sprinter, LIRR, МЦД…). Long-distance and high-speed services are left out.
 
