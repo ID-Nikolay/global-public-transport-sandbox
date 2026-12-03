@@ -235,14 +235,18 @@
     drawing = !!on && !!cur();
     mouse = null;
     const l = cur();
-    hint.hidden = !drawing;
-    if (drawing) {
-      hint.innerHTML = l.stops.length
-        ? 'Click to add stations. Click near a station to connect to it. <b>Enter</b> or click the last station: done · <b>Backspace</b>: undo'
-        : (l.ext ? 'Click the station where the extension starts.' : 'Click the map to place the first station. Click near an existing station to start there.');
-    }
+    updateHint();
     map.getCanvas().style.cursor = drawing ? 'crosshair' : '';
     drawDraft(); renderCard();
+  }
+
+  function updateHint() {
+    const l = cur();
+    hint.hidden = !drawing;
+    if (!drawing || !l) return;
+    hint.innerHTML = l.stops.length
+      ? 'Click to add stations. Click near a station to connect to it. <b>Enter</b> or click the last station: done · <b>Backspace</b>: undo'
+      : (l.ext ? 'Click the station where the extension starts.' : 'Click the map to place the first station. Click near an existing station to start there.');
   }
 
   function select(id) {
@@ -263,7 +267,7 @@
 
   // true: structure changed (redraw panel); false: only a name/colour changed
   function changed(structural) {
-    save(); drawMap(); renderList();
+    save(); drawMap(); renderList(); updateHint();
     if (structural) renderCard(); else updateStats();
   }
 
