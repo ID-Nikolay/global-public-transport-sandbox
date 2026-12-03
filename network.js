@@ -27,6 +27,8 @@
       case 'tram': return 'tram';
       case 'train': {
         if (/^(long_distance|high_speed|night|international|car_shuttle|tourism)$/.test(t.service || '')) return null;
+        if (/^(ICE|ICE L|IC|EC|ECE|EN|NJ|RJX?|TGV|FLX|ES|EST|Thalys|Eurostar|Acela|Intercity|InterCity)\b/i.test(t.ref || t.name || '')) return null;
+        if (/^(Amtrak|Deutsche Bahn Fernverkehr|DB Fernverkehr)/i.test(t.operator || '') && !/Keystone/i.test(t.name || '')) return null;
         const txt = [t.ref, t.network, t.name, t.operator, t.brand].join(' ');
         if (/^(commuter|suburban)$/.test(t.service || '') || /^S\s?\d/i.test(t.ref || '') || COMMUTER_RX.test(txt)) return 'sbahn';
         return 'regional';

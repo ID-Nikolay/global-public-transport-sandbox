@@ -28,7 +28,7 @@ function download(region) {
   const f = regionFile(region);
   if (fs.existsSync(f)) return f;
   console.log(`  downloading ${region}…`);
-  run('curl', ['-fsSL', '--retry', '4', '--retry-delay', '20', '-o', f + '.part', `https://download.geofabrik.de/${region}-latest.osm.pbf`]);
+  run('curl', ['-fsSL', '--retry', '6', '--retry-delay', '60', '--retry-all-errors', '-o', f + '.part', `https://download.geofabrik.de/${region}-latest.osm.pbf`]);
   fs.renameSync(f + '.part', f);
   return f;
 }
