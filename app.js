@@ -4,8 +4,8 @@
 {
   'use strict';
 
-  const { OVERPASS, MODES, M, buildQuery, processData } = window.GPTSNet;
-  const CACHE_VERSION = 1;
+  const { OVERPASS, MODES, M, STATUS, buildQuery, processData } = window.GPTSNet;
+  const CACHE_VERSION = 2;
 
   const $ = id => document.getElementById(id);
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -108,25 +108,37 @@
   const mapReady = new Promise(res => map.on('load', res));
   const empty = { type: 'FeatureCollection', features: [] };
   const widthExpr = i => ['match', ['get', 'mode'], ...MODES.flatMap(m => [m.id, m.w[i]]), 2];
+  const width = ['interpolate', ['linear'], ['zoom'], 9, widthExpr(0), 15, widthExpr(1)];
+  // Lines sharing a track sit side by side: "off" is the line's slot on that track.
+  const offset = ['interpolate', ['linear'], ['zoom'], 9, ['*', ['coalesce', ['get', 'off'], 0], 2.4], 15, ['*', ['coalesce', ['get', 'off'], 0], 6.5]];
+  const PLANNED = ['literal', ['construction', 'proposed']];
+  const planned = ['in', ['coalesce', ['get', 'status'], ''], PLANNED];
+  const statusText = s => STATUS[s] ? ' · ' + STATUS[s] : '';
 
   mapReady.then(() => {
     map.addSource('net', { type: 'geojson', data: empty });
     map.addSource('st', { type: 'geojson', data: empty });
-    map.addLayer({ id: 'lines', type: 'line', source: 'net',
-      layout: { 'line-join': 'round', 'line-cap': 'round', 'line-sort-key': ['match', ['get', 'mode'], ...MODES.flatMap(m => [m.id, m.sort]), 0] },
-      paint: { 'line-color': ['get', 'color'], 'line-width': ['interpolate', ['linear'], ['zoom'], 9, widthExpr(0), 15, widthExpr(1)], 'line-opacity': 0.95 } });
+    const sortKey = ['match', ['get', 'mode'], ...MODES.flatMap(m => [m.id, m.sort]), 0];
+    // Planned and under-construction lines: striped (dashed).
+    map.addLayer({ id: 'lines-plan', type: 'line', source: 'net', filter: planned,
+      layout: { 'line-join': 'round', 'line-cap': 'butt', 'line-sort-key': sortKey },
+      paint: { 'line-color': ['get', 'color'], 'line-width': width, 'line-offset': offset, 'line-dasharray': [2, 1.6], 'line-opacity': 0.95 } });
+    // Lines in service (including ones with service suspended for works).
+    map.addLayer({ id: 'lines', type: 'line', source: 'net', filter: ['!', planned],
+      layout: { 'line-join': 'round', 'line-cap': 'round', 'line-sort-key': sortKey },
+      paint: { 'line-color': ['get', 'color'], 'line-width': width, 'line-offset': offset, 'line-opacity': 0.95 } });
     map.addLayer({ id: 'lines-hl', type: 'line', source: 'net', filter: ['==', ['get', 'key'], ''],
       layout: { 'line-join': 'round', 'line-cap': 'round' },
-      paint: { 'line-color': ['get', 'color'], 'line-width': ['interpolate', ['linear'], ['zoom'], 9, 4, 15, 10] } });
+      paint: { 'line-color': ['get', 'color'], 'line-width': ['interpolate', ['linear'], ['zoom'], 9, 4, 15, 10], 'line-offset': offset } });
     map.addLayer({ id: 'st', type: 'circle', source: 'st', minzoom: 10.5,
-      paint: { 'circle-color': '#fff', 'circle-stroke-color': ['get', 'color'],
+      paint: { 'circle-color': ['case', planned, '#e9ecea', '#fff'], 'circle-stroke-color': ['get', 'color'], 'circle-stroke-opacity': ['case', planned, 0.75, 1],
         'circle-radius': ['interpolate', ['linear'], ['zoom'], 11, ['case', ['==', ['get', 'big'], 1], 3, 2], 16, ['case', ['==', ['get', 'big'], 1], 7, 5]],
         'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 11, 1.2, 16, 2.5] } });
     map.addLayer({ id: 'st-label', type: 'symbol', source: 'st', minzoom: 13,
       layout: { 'text-field': ['get', 'name'], 'text-font': ['Noto Sans Regular'], 'text-size': 12, 'text-offset': [0, 1.1], 'text-anchor': 'top', 'text-optional': true },
       paint: { 'text-color': '#14201d', 'text-halo-color': '#fff', 'text-halo-width': 1.5 } });
 
-    for (const id of ['lines', 'lines-hl', 'st']) {
+    for (const id of ['lines', 'lines-plan', 'lines-hl', 'st']) {
       map.on('mouseenter', id, () => { map.getCanvas().style.cursor = 'pointer'; });
       map.on('mouseleave', id, () => { map.getCanvas().style.cursor = ''; });
     }
@@ -137,13 +149,13 @@
       let html = '';
       if (st) {
         const p = st.properties;
-        html = `<div class="pop"><h4>${esc(p.name)}</h4><small>${esc(String(p.modes).split(',').map(m => M[m] ? M[m].label : m).join(' · '))}</small></div>`;
+        html = `<div class="pop"><h4>${esc(p.name)}</h4><small>${esc(String(p.modes).split(',').map(m => M[m] ? M[m].label : m).join(' · ') + statusText(p.status))}</small></div>`;
       } else {
         const seen = new Set(); const rows = [];
-        for (const f of map.queryRenderedFeatures(box, { layers: ['lines-hl', 'lines'] })) {
+        for (const f of map.queryRenderedFeatures(box, { layers: ['lines-hl', 'lines', 'lines-plan'] })) {
           const p = f.properties;
           if (seen.has(p.key)) continue; seen.add(p.key);
-          rows.push(`<div>${badge(p.color, p.ref || '•')}<span>${esc(p.name || p.network)}<br><small>${esc(M[p.mode].label)}${p.operator ? ' · ' + esc(p.operator) : ''}</small></span></div>`);
+          rows.push(`<div>${badge(p.color, p.ref || '•')}<span>${esc(p.name || p.network)}<br><small>${esc(M[p.mode].label)}${p.operator ? ' · ' + esc(p.operator) : ''}${esc(statusText(p.status))}</small></span></div>`);
           if (rows.length >= 6) break;
         }
         if (rows.length) html = `<div class="pop">${rows.join('')}</div>`;
@@ -177,7 +189,7 @@
       const ls = state.data.lines.filter(l => l.mode === m.id && (!q || (l.ref + ' ' + l.name + ' ' + l.network).toLowerCase().includes(q))).sort(natural);
       if (!ls.length) continue;
       html += `<h3>${esc(m.label)} · ${ls.length}</h3><ul>` + ls.slice(0, 500).map(l =>
-        `<li><button type="button" class="ln${state.sel === l.key ? ' on' : ''}" data-k="${esc(l.key)}">${badge(l.color, l.ref || '•')}<span class="nm">${esc(l.name || l.network)}</span></button></li>`).join('') + '</ul>';
+        `<li><button type="button" class="ln${state.sel === l.key ? ' on' : ''}" data-k="${esc(l.key)}">${badge(l.color, l.ref || '•')}<span class="nm">${esc(l.name || l.network)}${STATUS[l.status] ? `<small class="stat">${esc(STATUS[l.status])}</small>` : ''}</span></button></li>`).join('') + '</ul>';
     }
     $('list').innerHTML = html || `<p class="empty">${q ? 'No lines match your search.' : 'No lines for the selected modes.'}</p>`;
     $('clearSel').hidden = !state.sel;
@@ -186,11 +198,13 @@
   function applyFilter() {
     if (!map.getLayer('lines')) return;
     const modes = ['in', ['get', 'mode'], ['literal', [...state.on]]];
-    map.setFilter('lines', modes);
+    map.setFilter('lines', ['all', modes, ['!', planned]]);
+    map.setFilter('lines-plan', ['all', modes, planned]);
     map.setFilter('st', modes);
     map.setFilter('st-label', modes);
     map.setFilter('lines-hl', ['==', ['get', 'key'], state.sel || '']);
     map.setPaintProperty('lines', 'line-opacity', state.sel ? 0.2 : 0.95);
+    map.setPaintProperty('lines-plan', 'line-opacity', state.sel ? 0.2 : 0.95);
   }
 
   async function show(d) {

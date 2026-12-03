@@ -22,6 +22,9 @@ There's no server and no build step. It's a static website (`index.html`, `style
 - Networks come from OpenStreetMap route relations (`route=train|subway|light_rail|tram`) via the public Overpass API.
 - Starter cities are prepared in advance: the **Update network data** workflow (GitHub → Actions) downloads OpenStreetMap region files from Geofabrik, extracts the rail routes with osmium (`scripts/build-data.mjs`) every Monday, whenever `cities.js` changes, or when you start it by hand. It saves one file per city in `data/`, so those cities open instantly and don't depend on the busy public servers. If Geofabrik can't be reached, the script falls back to the same region file on download.openstreetmap.fr, and a city that still fails is retried once after 5 minutes. A city that fails anyway keeps its previous data file.
 - "Load networks in the current map view" asks Overpass live from your browser, so it works for any city.
+- Every line that reaches the wider area around a city is kept with its full length, so the whole regional network shows up (e.g. Frankfurt's S-Bahn runs all the way to Wiesbaden and Mainz). Neighbouring region files are listed per city in `cities.js`.
+- Lines that share a track are drawn side by side instead of on top of each other.
+- Lines under construction or planned are drawn striped, with their stations. Lines whose service is suspended for works are still shown as normal lines (marked "Service suspended" in the list).
 - Trains are sorted into "S-Bahn / commuter rail" or "Other regional rail" using the `service` tag, `S1`-style line numbers and known network names (RER, Overground, Sprinter, LIRR, МЦД…). Long-distance and high-speed services are left out.
 
 To add a city, add a block to `cities.js` with its bounding box. The workflow then builds its data file automatically.

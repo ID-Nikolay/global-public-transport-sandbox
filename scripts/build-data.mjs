@@ -83,9 +83,13 @@ function parseTags(s) {
 }
 
 // Reads an OPL file and returns Overpass-style JSON ({elements:[…]}) with geometry.
-async function oplToElements(file, bbox) {
-  const [S, W, N, E] = bbox;
-  const nodes = new Map(), nodeTags = new Map(), ways = new Map(), rels = [];
+// Keeps every route that touches the wider area around the city, with its full
+// length (so e.g. S-Bahn lines run all the way to Wiesbaden or Mainz), plus
+// planned / under-construction tracks and stations in that area.
+async function oplToElements(file, area) {
+  const [S, W, N, E] = area;
+  const inside = c => c && c[1] >= S && c[1] <= N && c[0] >= W && c[0] <= E;
+  const nodes = new Map(), nodeTags = new Map(), ways = new Map(), wayTags = new Map(), rels = [];
   const rl = readline.createInterface({ input: fs.createReadStream(file), crlfDelay: Infinity });
   for await (const line of rl) {
     if (!line) continue;
@@ -97,6 +101,7 @@ async function oplToElements(file, bbox) {
       if (f.T) nodeTags.set(id, parseTags(f.T));
     } else if (kind === 'w') {
       ways.set(id, f.N ? f.N.split(',').map(r => Number(r.slice(1))) : []);
+      if (f.T) wayTags.set(id, parseTags(f.T));
     } else if (kind === 'r') {
       const members = (f.M ? f.M.split(',') : []).map(m => {
         const at = m.indexOf('@');
@@ -106,17 +111,40 @@ async function oplToElements(file, bbox) {
     }
   }
   const pt = id => { const c = nodes.get(id); return c ? { lon: c[0], lat: c[1] } : null; };
-  for (const r of rels) for (const m of r.members) {
-    if (m.type === 'way' && ways.has(m.ref)) m.geometry = ways.get(m.ref).map(pt);
-    else if (m.type === 'node' && nodes.has(m.ref)) Object.assign(m, pt(m.ref));
+  const wayInside = wid => (ways.get(wid) || []).some(n => inside(nodes.get(n)));
+  const { routeInfo, plannedWay, plannedStation } = globalThis.GPTSNet;
+
+  const elements = [];
+  const stopIds = new Set();
+  for (const r of rels) {
+    if (!routeInfo(r.tags)) continue;
+    const touches = r.members.some(m => m.type === 'way' ? wayInside(m.ref) : m.type === 'node' && inside(nodes.get(m.ref)));
+    if (!touches) continue;
+    for (const m of r.members) {
+      if (m.type === 'way' && ways.has(m.ref)) m.geometry = ways.get(m.ref).map(pt);
+      else if (m.type === 'node') { stopIds.add(m.ref); if (nodes.has(m.ref)) Object.assign(m, pt(m.ref)); }
+    }
+    elements.push(r);
   }
-  const elements = rels;
+  for (const [id, tags] of wayTags) {
+    if (plannedWay(tags) && wayInside(id)) elements.push({ type: 'way', id, tags, geometry: ways.get(id).map(pt) });
+  }
   for (const [id, tags] of nodeTags) {
     const c = nodes.get(id);
-    if (c && c[1] >= S && c[1] <= N && c[0] >= W && c[0] <= E) elements.push({ type: 'node', id, lat: c[1], lon: c[0], tags });
+    if (c && (stopIds.has(id) || (plannedStation(tags) && inside(c)))) elements.push({ type: 'node', id, lat: c[1], lon: c[0], tags });
   }
   return { elements };
 }
+
+// The city's bbox widened by half its size on every side.
+const widen = ([S, W, N, E], f = 0.5) => [S - (N - S) * f, W - (E - W) * f, N + (N - S) * f, E + (E - W) * f];
+
+const FILTERS = [
+  'r/route=train,subway,light_rail,tram,construction,proposed',
+  'r/construction:route', 'r/proposed:route', 'r/planned:route', 'r/disused:route',
+  'w/railway=construction,proposed',
+  'n/railway=construction,proposed'
+];
 
 let ok = 0;
 for (const c of cities) {
@@ -124,24 +152,27 @@ for (const c of cities) {
   const t0 = Date.now();
   try {
     if (!c.osm || !c.osm.length) throw new Error('no osm region files listed in cities.js');
-    const [S, W, N, E] = c.bbox;
+    // Rail routes of each whole region file (not cut to the city's box), merged.
     const parts = [];
     for (const [i, region] of c.osm.entries()) {
-      const src = await download(region);
-      const out = path.join(tmp, `${c.id}-${i}.osm.pbf`);
-      run('osmium', ['extract', '--overwrite', '-b', `${W},${S},${E},${N}`, '-s', 'complete_ways', '-o', out, src]);
+      let src;
+      try { src = await download(region); } catch (e) {
+        if (!i) throw e; // the main region file is required; neighbouring ones are a bonus
+        console.log(`  WARNING: couldn't get ${region} (${e.message || e}), continuing without it`);
+        continue;
+      }
+      const out = path.join(tmp, `${c.id}-${i}-routes.osm.pbf`);
+      run('osmium', ['tags-filter', '--overwrite', '-o', out, src, ...FILTERS]);
       parts.push(out);
     }
-    let area = parts[0];
+    let routes = parts[0];
     if (parts.length > 1) {
-      area = path.join(tmp, `${c.id}-merged.osm.pbf`);
-      run('osmium', ['merge', '--overwrite', '-o', area, ...parts]);
+      routes = path.join(tmp, `${c.id}-routes.osm.pbf`);
+      run('osmium', ['merge', '--overwrite', '-o', routes, ...parts]);
     }
-    const routes = path.join(tmp, `${c.id}-routes.osm.pbf`);
-    run('osmium', ['tags-filter', '--overwrite', '-o', routes, area, 'r/route=train,subway,light_rail,tram']);
     const opl = path.join(tmp, `${c.id}-routes.opl`);
     run('osmium', ['cat', '--overwrite', '-f', 'opl,add_metadata=false', '-o', opl, routes]);
-    const d = processData(await oplToElements(opl, c.bbox));
+    const d = processData(await oplToElements(opl, c.area || widen(c.bbox)));
     if (!d.lines.length) throw new Error('no lines found — keeping the previous file');
     const out = { generated: Date.now(), city: c.id, name: c.name, bbox: c.bbox, ...d };
     const file = path.join(root, 'data', c.id + '.json');
