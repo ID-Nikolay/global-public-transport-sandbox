@@ -11,13 +11,19 @@ A browser-based public transport sandbox built on real maps, covering the whole 
 - Mode toggles, a searchable line list, click a line to highlight it, click the map for line and station details
 - Network data is saved in your browser after the first load, so a city opens instantly the next time
 
+**Step 2: plan your own lines (this version)**
+- "Your plan": start a new line and click the map to add stations; click near a station to connect to it
+- Pick any existing line and choose "Extend this line"
+- Drag stations to move them, click them to rename or remove them
+- Name, label, colour and type per line, with station count and length
+- Your plan is saved in your browser (one per city). "Share link" puts the whole plan into a link; "Download" saves it as GeoJSON
+
 **Next steps**
-1. Editor: draw new lines, extend existing ones, add stations, save and share your version
-2. Simulation: station catchment population, ridership estimates, construction costs, budget
+1. Simulation: station catchment population, ridership estimates, construction costs, budget
 
 ## How it works
 
-There's no server and no build step. It's a static website (`index.html`, `style.css`, `app.js`, `cities.js`) hosted on GitHub Pages.
+There's no server and no build step. It's a static website (`index.html`, `style.css`, `app.js`, `editor.js`, `network.js`, `cities.js`) hosted on GitHub Pages.
 
 - Networks come from OpenStreetMap route relations (`route=train|subway|light_rail|tram`) via the public Overpass API.
 - Starter cities are prepared in advance: the **Update network data** workflow (GitHub → Actions) downloads OpenStreetMap region files from Geofabrik, extracts the rail routes with osmium (`scripts/build-data.mjs`) every Monday, whenever `cities.js` changes, or when you start it by hand. It saves one file per city in `data/`, so those cities open instantly and don't depend on the busy public servers. If Geofabrik can't be reached, the script falls back to the same region file on download.openstreetmap.fr, and a city that still fails is retried once after 5 minutes. A city that fails anyway keeps its previous data file.
