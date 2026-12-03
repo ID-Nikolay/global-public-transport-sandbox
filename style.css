@@ -66,3 +66,32 @@ footer{padding:10px 18px;font-size:12px;color:var(--mute);border-top:1px solid v
   #map{flex:none;height:58vh;order:-1}
   #panel{width:100%;height:auto;border-right:0}
 }
+
+/* ---------- editor ---------- */
+.note{font-size:12px;color:var(--green)}
+@media (prefers-color-scheme:dark){.note{color:var(--lime)}}
+#editor .ghost{margin-top:6px}
+.ucard{margin-top:12px;padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--soft)}
+.ucard .grid{display:grid;grid-template-columns:1fr 1fr;gap:8px 10px}
+.ucard label{display:flex;flex-direction:column;gap:3px;font-size:12px;color:var(--mute)}
+.ucard .wide{grid-column:1/-1}
+.ucard input[type=text],.ucard select{font:15px Inter,sans-serif;padding:7px 9px;border:1px solid var(--line);border-radius:7px;background:var(--bg);color:var(--ink);min-height:36px}
+.ucard input[type=color]{width:100%;height:36px;padding:2px;border:1px solid var(--line);border-radius:7px;background:var(--bg)}
+.ustats{margin:10px 0 8px;font-size:13px;color:var(--mute);font-variant-numeric:tabular-nums}
+.btns,.tools{display:flex;flex-wrap:wrap;gap:6px}
+.tools{margin-top:12px}
+.btns button,.tools button,.shared button{font:500 13px Inter,sans-serif;min-height:34px;padding:6px 11px;border-radius:7px;border:1px solid var(--line);background:var(--bg);color:var(--ink);cursor:pointer}
+.btns button:hover:not(:disabled),.tools button:hover,.shared button:hover{border-color:var(--green)}
+.btns button:disabled{opacity:.45;cursor:default}
+.btns .primary{background:var(--green);border-color:var(--green);color:#fff}
+.btns .danger,.upop .danger{color:#c0392b}
+.btns .danger[data-armed],.tools button[data-armed]{background:var(--coral);border-color:var(--coral);color:#fff}
+.shared{margin-bottom:10px;padding:9px 11px;border-radius:8px;background:var(--lime);color:#14201d;font-size:13px;display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+#shareBox input{margin-top:8px;width:100%;font:13px Inter,sans-serif;padding:7px 9px;border:1px solid var(--line);border-radius:7px;background:var(--soft);color:var(--ink)}
+#ulist ul{margin-bottom:2px}
+.hint{position:absolute;top:12px;left:50%;transform:translateX(-50%);z-index:3;max-width:min(560px,90%);background:var(--green);color:#fff;font:13px/1.4 Inter,sans-serif;padding:9px 14px;border-radius:9px;box-shadow:0 4px 14px rgba(0,0,0,.18);pointer-events:none;text-align:center}
+.hint b{color:var(--lime)}
+.upop label{display:flex;flex-direction:column;gap:3px;font-size:12px;color:#5b6b66}
+.upop input{font:600 14px Inter,sans-serif;padding:6px 8px;border:1px solid #d5ddd9;border-radius:6px;color:#14201d}
+.upop .badges{display:flex;gap:4px;flex-wrap:wrap;margin:8px 0 4px}
+.upop button{margin-top:6px;font:500 12px Inter,sans-serif;background:none;border:1px solid #e3c5c0;border-radius:6px;padding:5px 8px;cursor:pointer}

@@ -106,6 +106,9 @@
   map.addControl(new maplibregl.NavigationControl({ visualizePitch: false }), 'top-right');
   map.addControl(new maplibregl.ScaleControl(), 'bottom-right');
   const mapReady = new Promise(res => map.on('load', res));
+  // Used by editor.js
+  window.GPTSApp = { map, mapReady, M, MODES, esc, badge };
+  const editor = () => window.GPTSEditor;
   const empty = { type: 'FeatureCollection', features: [] };
   const widthExpr = i => ['match', ['get', 'mode'], ...MODES.flatMap(m => [m.id, m.w[i]]), 2];
   const width = ['interpolate', ['linear'], ['zoom'], 9, widthExpr(0), 15, widthExpr(1)];
@@ -139,10 +142,11 @@
       paint: { 'text-color': '#14201d', 'text-halo-color': '#fff', 'text-halo-width': 1.5 } });
 
     for (const id of ['lines', 'lines-plan', 'lines-hl', 'st']) {
-      map.on('mouseenter', id, () => { map.getCanvas().style.cursor = 'pointer'; });
-      map.on('mouseleave', id, () => { map.getCanvas().style.cursor = ''; });
+      map.on('mouseenter', id, () => { if (!(editor() && editor().drawing)) map.getCanvas().style.cursor = 'pointer'; });
+      map.on('mouseleave', id, () => { if (!(editor() && editor().drawing)) map.getCanvas().style.cursor = ''; });
     }
     map.on('click', e => {
+      if (editor() && editor().onMapClick(e)) return;
       const pad = 6;
       const box = [[e.point.x - pad, e.point.y - pad], [e.point.x + pad, e.point.y + pad]];
       const st = map.queryRenderedFeatures(box, { layers: ['st'] })[0];
@@ -193,6 +197,7 @@
     }
     $('list').innerHTML = html || `<p class="empty">${q ? 'No lines match your search.' : 'No lines for the selected modes.'}</p>`;
     $('clearSel').hidden = !state.sel;
+    $('extendSel').hidden = !state.sel;
   }
 
   function applyFilter() {
@@ -280,6 +285,7 @@
     const c = window.CITIES.find(c => c.id === id);
     if (!c) return;
     state.cityId = id; renderCities();
+    if (editor()) editor().setPlace(id);
     const [s, w, n, e] = c.bbox;
     mapReady.then(() => map.fitBounds([[w, s], [e, n]], { padding: 20, duration: 900 }));
     const opts = { cityId: id, cacheKey: 'city:' + id, label: c.name, bbox: c.bbox };
@@ -292,7 +298,16 @@
     const b = e.target.closest('.chip'); if (!b) return;
     if (location.hash === '#' + b.dataset.id) selectCity(b.dataset.id); else location.hash = b.dataset.id;
   });
-  window.addEventListener('hashchange', () => selectCity(location.hash.slice(1)));
+  // #vienna  or  #vienna/plan=…  (a shared plan)
+  function readHash() {
+    const [city, extra] = decodeURIComponent(location.hash.slice(1)).split('/');
+    if (extra && extra.startsWith('plan=') && editor()) editor().openShared(extra.slice(5));
+    return city;
+  }
+  window.addEventListener('hashchange', () => {
+    const city = readHash();
+    if (city === 'view') { if (editor()) editor().setPlace(null); } else selectCity(city);
+  });
 
   $('loadView').addEventListener('click', () => {
     if (map.getZoom() < 9.5) { setStatus('Zoom in to city level first, then load the current view.', true); return; }
@@ -300,6 +315,7 @@
     const bbox = [b.getSouth(), b.getWest(), b.getNorth(), b.getEast()].map(x => +x.toFixed(3));
     state.cityId = null; renderCities();
     if (location.hash) history.replaceState(null, '', location.pathname);
+    if (editor()) editor().setPlace(null);
     const key = 'view:' + bbox.join(',');
     const opts = { cacheKey: key, label: 'this area', bbox };
     lastLoad = () => load({ ...opts, force: true });
@@ -326,9 +342,17 @@
   });
 
   $('clearSel').addEventListener('click', () => { state.sel = null; renderList(); applyFilter(); });
+  $('extendSel').addEventListener('click', () => {
+    const l = state.data && state.data.lines.find(l => l.key === state.sel);
+    if (l && editor()) { editor().extendLine(l); $('editor').scrollIntoView({ behavior: 'smooth', block: 'start' }); }
+  });
 
   // ---------- start ----------
   renderCities(); renderModes();
-  const start = location.hash.slice(1);
-  selectCity(window.CITIES.some(c => c.id === start) ? start : 'vienna');
+  // editor.js loads after this file, so wait for it before reading the link
+  window.addEventListener('DOMContentLoaded', () => {
+    const start = readHash();
+    if (start === 'view') { if (editor()) editor().setPlace(null); return; }
+    selectCity(window.CITIES.some(c => c.id === start) ? start : 'vienna');
+  });
 }

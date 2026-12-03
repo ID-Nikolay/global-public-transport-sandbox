@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Global Public Transport Sandbox Editor</title>
-<meta name="description" content="Explore and (soon) edit the real S-Bahn, metro, light rail and tram networks of cities worldwide.">
+<meta name="description" content="Explore the real S-Bahn, metro, light rail and tram networks of cities worldwide, and plan your own lines on top.">
 <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -22,7 +22,7 @@
     </svg>
     <div>
       <h1>Global Public Transport Sandbox Editor</h1>
-      <p>Real networks from OpenStreetMap. Step 1: explore.</p>
+      <p>Real networks from OpenStreetMap. Explore them, then plan your own lines.</p>
     </div>
   </header>
 
@@ -38,10 +38,34 @@
     <div id="modes"></div>
   </section>
 
+  <section id="editor">
+    <div class="row">
+      <h2>Your plan</h2>
+      <span id="planNote" class="note" role="status" aria-live="polite"></span>
+    </div>
+    <div id="sharedBar" class="shared" hidden>
+      This is a shared plan.
+      <button type="button" id="keepShared">Save as my plan</button>
+      <button type="button" id="dropShared">Back to my plan</button>
+    </div>
+    <div id="ulist"></div>
+    <button id="newLine" class="ghost" type="button">+ New line</button>
+    <div id="ucard" class="ucard" hidden></div>
+    <div id="planTools" class="tools" hidden>
+      <button type="button" id="share">Share link</button>
+      <button type="button" id="download">Download</button>
+      <button type="button" id="clearPlan">Clear plan</button>
+    </div>
+    <div id="shareBox" hidden><input id="shareUrl" type="text" readonly aria-label="Share link"></div>
+  </section>
+
   <section class="lines">
     <div class="row">
       <h2>Lines</h2>
-      <button id="clearSel" class="link" type="button" hidden>Show all lines</button>
+      <span>
+        <button id="extendSel" class="link" type="button" hidden>Extend this line</button>
+        <button id="clearSel" class="link" type="button" hidden>Show all lines</button>
+      </span>
     </div>
     <input id="search" type="search" placeholder="Search, e.g. U1, S7, RER A, Central" autocomplete="off">
     <div id="list"></div>
@@ -59,5 +83,6 @@
 <script src="network.js"></script>
 <script src="cities.js"></script>
 <script src="app.js"></script>
+<script src="editor.js"></script>
 </body>
 </html>
