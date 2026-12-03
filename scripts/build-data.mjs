@@ -113,6 +113,7 @@ async function oplToElements(file, area) {
   const pt = id => { const c = nodes.get(id); return c ? { lon: c[0], lat: c[1] } : null; };
   const wayInside = wid => (ways.get(wid) || []).some(n => inside(nodes.get(n)));
   const { routeInfo, plannedWay, plannedStation } = globalThis.GPTSNet;
+  const isStation = t => /^(station|halt)$/.test(t.railway || '');
 
   const elements = [];
   const stopIds = new Set();
@@ -131,7 +132,7 @@ async function oplToElements(file, area) {
   }
   for (const [id, tags] of nodeTags) {
     const c = nodes.get(id);
-    if (c && (stopIds.has(id) || (plannedStation(tags) && inside(c)))) elements.push({ type: 'node', id, lat: c[1], lon: c[0], tags });
+    if (c && (stopIds.has(id) || ((plannedStation(tags) || isStation(tags)) && inside(c)))) elements.push({ type: 'node', id, lat: c[1], lon: c[0], tags });
   }
   return { elements };
 }
@@ -143,7 +144,7 @@ const FILTERS = [
   'r/route=train,subway,light_rail,tram,construction,proposed',
   'r/construction:route', 'r/proposed:route', 'r/planned:route', 'r/disused:route',
   'w/railway=construction,proposed',
-  'n/railway=construction,proposed'
+  'n/railway=construction,proposed,station,halt'
 ];
 
 let ok = 0;
@@ -172,7 +173,7 @@ for (const c of cities) {
     }
     const opl = path.join(tmp, `${c.id}-routes.opl`);
     run('osmium', ['cat', '--overwrite', '-f', 'opl,add_metadata=false', '-o', opl, routes]);
-    const d = processData(await oplToElements(opl, c.area || widen(c.bbox)));
+    const d = processData(await oplToElements(opl, c.area || widen(c.bbox)), { sbahnTracks: c.sbahnTracks });
     if (!d.lines.length) throw new Error('no lines found — keeping the previous file');
     const out = { generated: Date.now(), city: c.id, name: c.name, bbox: c.bbox, ...d };
     const file = path.join(root, 'data', c.id + '.json');

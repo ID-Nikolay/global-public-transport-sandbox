@@ -2,10 +2,12 @@
 // osm = OpenStreetMap region files on download.geofabrik.de that cover the city
 // and its whole regional network (used by the data pipeline). Every line that
 // reaches the wider area around the bbox is kept with its full length.
+// sbahnTracks = names of tracks under construction / planned that belong to the
+// S-Bahn (they are drawn as S-Bahn, striped, with their stations).
 // Add a city by copying one block and adjusting it.
 window.CITIES = [
   { id: 'vienna',        name: 'Vienna',                 country: 'Austria',        bbox: [47.95, 16.00, 48.45, 16.75],
-    osm: ['europe/austria'] },
+    osm: ['europe/austria'], sbahnTracks: ['Verbindungsbahn'] },  // Stammstrecke Meidling – Praterstern (rebuild)
   { id: 'frankfurt',     name: 'Frankfurt Rhein-Main',   country: 'Germany',        bbox: [49.85,  8.15, 50.35,  9.05],
     osm: ['europe/germany/hessen', 'europe/germany/rheinland-pfalz', 'europe/germany/bayern/unterfranken'] },
   { id: 'randstad-zuid', name: 'Rotterdam – The Hague',  country: 'Netherlands',    bbox: [51.83,  4.10, 52.15,  4.60],
