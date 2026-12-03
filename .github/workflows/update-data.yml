@@ -11,33 +11,74 @@ on:
     - cron: "17 3 * * 1"   # every Monday 03:17 UTC
   push:
     branches: [main]
-    paths: [cities.js, network.js, scripts/build-data.mjs]
+    paths: [cities.js, network.js, scripts/build-data.mjs, .github/workflows/update-data.yml]
 
 permissions:
   contents: write
 
 concurrency:
   group: update-data
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
-  build:
+  plan:
     runs-on: ubuntu-latest
-    timeout-minutes: 240
+    outputs:
+      cities: ${{ steps.list.outputs.cities }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: list
+        env:
+          ONLY: ${{ github.event.inputs.cities }}
+        run: |
+          node -e '
+            globalThis.window = globalThis;
+            eval(require("fs").readFileSync("cities.js", "utf8"));
+            const only = (process.env.ONLY || "").split(",").map(s => s.trim()).filter(Boolean);
+            const ids = CITIES.map(c => c.id).filter(id => !only.length || only.includes(id));
+            console.log("cities=" + JSON.stringify(ids));
+          ' >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        city: ${{ fromJson(needs.plan.outputs.cities) }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
       - name: Install osmium
         run: sudo apt-get update -q && sudo apt-get install -y -q osmium-tool
-      - name: Build city networks from OpenStreetMap
+      - name: Build ${{ matrix.city }} from OpenStreetMap
         env:
-          CITIES: ${{ github.event.inputs.cities }}
+          CITIES: ${{ matrix.city }}
           TMP_DIR: ${{ runner.temp }}/osm
         run: node scripts/build-data.mjs
-      - name: Save updated data
+      - uses: actions/upload-artifact@v4
+        with:
+          name: city-${{ matrix.city }}
+          path: data/${{ matrix.city }}.json
+          retention-days: 3
+
+  save:
+    needs: build
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: city-*
+          path: data
+          merge-multiple: true
+      - name: Commit updated data
         run: |
+          ls -la data || true
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add data
