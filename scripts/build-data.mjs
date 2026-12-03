@@ -24,11 +24,48 @@ fs.mkdirSync(path.join(root, 'data'), { recursive: true });
 const run = (cmd, args) => execFileSync(cmd, args, { stdio: ['ignore', 'inherit', 'inherit'] });
 const regionFile = r => path.join(tmp, r.replace(/\//g, '_') + '.osm.pbf');
 
-function download(region) {
+const curl = (url, out, retries) =>
+  run('curl', ['-fsSL', '--retry', String(retries), '--retry-delay', '30', '--retry-all-errors', '-o', out, url]);
+
+// Backup source: download.openstreetmap.fr has the same regions, but names them a
+// little differently (zuid_holland, central_federal_district…). Walk its folder
+// listings and pick the entry whose words match the Geofabrik name.
+const MIRROR = 'https://download.openstreetmap.fr/extracts/';
+const words = s => s.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+const sameName = (geo, cand) => {
+  const a = words(geo), b = words(cand);
+  return a.length === b.length && a.every((w, i) => b[i].startsWith(w) || w.startsWith(b[i]));
+};
+async function mirrorUrl(region) {
+  let dir = MIRROR;
+  const segs = region.split('/');
+  for (let i = 0; i < segs.length; i++) {
+    const html = await (await fetch(dir)).text();
+    const entries = [...html.matchAll(/href="([^"?#]+)"/g)].map(m => {
+      const h = decodeURIComponent(m[1]);
+      return { name: h.replace(/\/$/, '').split('/').pop(), isDir: h.endsWith('/') };
+    });
+    const last = i === segs.length - 1, ext = '-latest.osm.pbf';
+    const hit = entries.find(e => last
+      ? !e.isDir && e.name.endsWith(ext) && sameName(segs[i], e.name.slice(0, -ext.length))
+      : e.isDir && sameName(segs[i], e.name));
+    if (!hit) throw new Error(`mirror has no match for "${segs[i]}" in ${dir}`);
+    dir += hit.name + (last ? '' : '/');
+  }
+  return dir;
+}
+
+async function download(region) {
   const f = regionFile(region);
   if (fs.existsSync(f)) return f;
   console.log(`  downloading ${region}…`);
-  run('curl', ['-fsSL', '--retry', '6', '--retry-delay', '60', '--retry-all-errors', '-o', f + '.part', `https://download.geofabrik.de/${region}-latest.osm.pbf`]);
+  try {
+    curl(`https://download.geofabrik.de/${region}-latest.osm.pbf`, f + '.part', 3);
+  } catch {
+    const url = await mirrorUrl(region);
+    console.log(`  Geofabrik unreachable, using mirror ${url}`);
+    curl(url, f + '.part', 6);
+  }
   fs.renameSync(f + '.part', f);
   return f;
 }
@@ -88,12 +125,13 @@ for (const c of cities) {
   try {
     if (!c.osm || !c.osm.length) throw new Error('no osm region files listed in cities.js');
     const [S, W, N, E] = c.bbox;
-    const parts = c.osm.map((region, i) => {
-      const src = download(region);
+    const parts = [];
+    for (const [i, region] of c.osm.entries()) {
+      const src = await download(region);
       const out = path.join(tmp, `${c.id}-${i}.osm.pbf`);
       run('osmium', ['extract', '--overwrite', '-b', `${W},${S},${E},${N}`, '-s', 'complete_ways', '-o', out, src]);
-      return out;
-    });
+      parts.push(out);
+    }
     let area = parts[0];
     if (parts.length > 1) {
       area = path.join(tmp, `${c.id}-merged.osm.pbf`);

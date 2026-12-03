@@ -59,7 +59,12 @@ jobs:
         env:
           CITIES: ${{ matrix.city }}
           TMP_DIR: ${{ runner.temp }}/osm
-        run: node scripts/build-data.mjs
+        run: |
+          node scripts/build-data.mjs || {
+            echo "First attempt failed, trying again in 5 minutes…"
+            sleep 300
+            node scripts/build-data.mjs
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: city-${{ matrix.city }}
