@@ -1,30 +1,16 @@
 // Global Public Transport Sandbox Editor — step 1: network viewer.
-// Loads real S-Bahn / metro / light rail / tram routes from OpenStreetMap
-// (via the Overpass API), caches them in the browser, and draws them on a map.
+// Starter cities load from prepared files in data/ (built by GitHub Actions);
+// any other area loads live from OpenStreetMap via the Overpass API.
 {
   'use strict';
 
-  const OVERPASS = [
-    'https://overpass-api.de/api/interpreter',
-    'https://overpass.private.coffee/api/interpreter',
-    'https://maps.mail.ru/osm/tools/overpass/api/interpreter'
-  ];
+  const { OVERPASS, MODES, M, buildQuery, processData } = window.GPTSNet;
   const CACHE_VERSION = 1;
-
-  // Drawing order: higher "sort" is drawn on top.
-  const MODES = [
-    { id: 'sbahn',     label: 'S-Bahn / commuter rail', color: '#0f8a4a', on: true,  w: [1.8, 5],   sort: 2 },
-    { id: 'metro',     label: 'Metro / subway',         color: '#1f5fbf', on: true,  w: [2.2, 6],   sort: 5 },
-    { id: 'lightrail', label: 'Light rail',             color: '#8a3fb3', on: true,  w: [1.6, 4.5], sort: 4 },
-    { id: 'tram',      label: 'Tram',                   color: '#d63a2f', on: true,  w: [1, 3.5],   sort: 3 },
-    { id: 'regional',  label: 'Other regional rail',    color: '#7a7a7a', on: false, w: [1.2, 3],   sort: 1 }
-  ];
-  const M = Object.fromEntries(MODES.map(m => [m.id, m]));
-  const COMMUTER_RX = /S-Bahn|\bRER\b|Transilien|Overground|Elizabeth line|Thameslink|Sprinter|Long Island Rail|Metro-North|NJ Transit|МЦД|МЦК|Diameter|Aeroexpress/i;
 
   const $ = id => document.getElementById(id);
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const fmtMB = n => (n / 1048576).toFixed(1) + ' MB';
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
 
   const state = { cityId: null, label: '', data: null, on: new Set(MODES.filter(m => m.on).map(m => m.id)), sel: null, q: '', seq: 0 };
 
@@ -46,38 +32,12 @@
   }
   const badge = (color, text) => `<span class="badge" style="background:${esc(color)};color:${textOn(color)}">${esc(text)}</span>`;
 
-  // ---------- classification ----------
-  function classify(t) {
-    switch (t.route) {
-      case 'subway': return 'metro';
-      case 'light_rail': return 'lightrail';
-      case 'tram': return 'tram';
-      case 'train': {
-        const txt = [t.ref, t.network, t.name, t.operator, t.brand].join(' ');
-        if (/^(commuter|suburban)$/.test(t.service || '') || /^S\s?\d/i.test(t.ref || '') || COMMUTER_RX.test(txt)) return 'sbahn';
-        return 'regional';
-      }
-    }
-    return null;
-  }
-
   // ---------- Overpass ----------
-  function buildQuery(b) {
-    const bb = b.join(',');
-    return `[out:json][timeout:240];
-(
-  relation["type"="route"]["route"~"^(subway|light_rail|tram)$"](${bb});
-  relation["type"="route"]["route"="train"]["service"!~"^(long_distance|high_speed|night|international|car_shuttle|tourism)$"](${bb});
-)->.r;
-.r out geom(${bb});
-(node(r.r:"stop");node(r.r:"stop_entry_only");node(r.r:"stop_exit_only");)->.s;
-node.s(${bb});
-out;`;
-  }
-
   async function fetchOverpass(query, onProgress) {
     let lastErr;
-    for (const url of OVERPASS) {
+    for (let round = 0; round < 3; round++) {
+     if (round) await sleep(8000 * round);
+     for (const url of OVERPASS) {
       try {
         const res = await fetch(url, {
           method: 'POST',
@@ -100,68 +60,23 @@ out;`;
         lastErr = e;
         onProgress(-1);
       }
+     }
     }
     throw lastErr;
   }
 
-  // ---------- processing ----------
-  function processData(json) {
-    const stopModes = new Map();
-    const features = [];
-    const lines = new Map();
-    for (const r of json.elements) {
-      if (r.type !== 'relation') continue;
-      const t = r.tags || {};
-      const mode = classify(t);
-      if (!mode) continue;
-      const color = validColor(t.colour || t.color, M[mode].color);
-      const parts = [];
-      for (const m of r.members || []) {
-        if (m.type === 'way' && m.geometry && !/platform/.test(m.role || '')) {
-          let seg = [];
-          for (const p of m.geometry) {
-            if (p && p.lat != null) seg.push([+p.lon.toFixed(5), +p.lat.toFixed(5)]);
-            else { if (seg.length > 1) parts.push(seg); seg = []; }
-          }
-          if (seg.length > 1) parts.push(seg);
-        } else if (m.type === 'node' && /^stop/.test(m.role || '')) {
-          if (!stopModes.has(m.ref)) stopModes.set(m.ref, new Set());
-          stopModes.get(m.ref).add(mode);
-        }
-      }
-      if (!parts.length) continue;
-      const label = t.ref || t.name || ('#' + r.id);
-      const key = mode + '|' + label + '|' + color;
-      features.push({ type: 'Feature', properties: { id: r.id, mode, color, key, ref: t.ref || '', name: t.name || '', network: t.network || '', operator: t.operator || '' }, geometry: { type: 'MultiLineString', coordinates: parts } });
-      let L = lines.get(key);
-      if (!L) { L = { key, mode, color, ref: t.ref || '', name: t.name || '', network: t.network || '', bbox: [180, 90, -180, -90], n: 0 }; lines.set(key, L); }
-      L.n++;
-      for (const s of parts) for (const [x, y] of s) {
-        if (x < L.bbox[0]) L.bbox[0] = x; if (y < L.bbox[1]) L.bbox[1] = y;
-        if (x > L.bbox[2]) L.bbox[2] = x; if (y > L.bbox[3]) L.bbox[3] = y;
-      }
+  // Prepared city file from data/ (built by the GitHub Actions pipeline).
+  async function fetchCityFile(id, onProgress) {
+    const res = await fetch('data/' + encodeURIComponent(id) + '.json', { cache: 'no-cache' });
+    if (!res.ok) throw new Error('no prepared file (' + res.status + ')');
+    const reader = res.body.getReader();
+    const chunks = []; let n = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value); n += value.length; onProgress(n);
     }
-
-    // Stations: merge stop positions with the same name that lie close together.
-    const byName = new Map();
-    for (const n of json.elements) {
-      if (n.type !== 'node' || !n.tags || !n.tags.name) continue;
-      const modes = stopModes.get(n.id);
-      if (!modes) continue;
-      const name = n.tags.name;
-      if (!byName.has(name)) byName.set(name, []);
-      const list = byName.get(name);
-      let c = list.find(c => Math.abs(c.y / c.k - n.lat) < 0.004 && Math.abs(c.x / c.k - n.lon) < 0.006);
-      if (!c) { c = { x: 0, y: 0, k: 0, modes: new Set() }; list.push(c); }
-      c.x += n.lon; c.y += n.lat; c.k++;
-      modes.forEach(m => c.modes.add(m));
-    }
-    const stations = [];
-    for (const [name, list] of byName) for (const c of list) {
-      const ms = [...c.modes].sort((a, b) => M[b].sort - M[a].sort);
-      stations.push({ type: 'Feature', properties: { name, mode: ms[0], color: M[ms[0]].color, modes: ms.join(','), big: ms.length > 1 || ms[0] === 'sbahn' || ms[0] === 'metro' ? 1 : 0 }, geometry: { type: 'Point', coordinates: [+(c.x / c.k).toFixed(5), +(c.y / c.k).toFixed(5)] } });
-    }
-    return { net: { type: 'FeatureCollection', features }, st: { type: 'FeatureCollection', features: stations }, lines: [...lines.values()] };
+    return JSON.parse(await new Blob(chunks).text());
   }
 
   // ---------- browser cache (IndexedDB) ----------
@@ -279,6 +194,9 @@ out;`;
   }
 
   async function show(d) {
+    // Normalise colours (named CSS colours -> hex) so badges get readable text.
+    for (const l of d.lines) l.color = validColor(l.color, M[l.mode].color);
+    for (const f of d.net.features) f.properties.color = validColor(f.properties.color, M[f.properties.mode].color);
     state.data = d; state.sel = null;
     await mapReady;
     map.getSource('net').setData(d.net);
@@ -286,49 +204,73 @@ out;`;
     renderModes(); renderList(); applyFilter();
   }
 
-  function summary(d, ts, cached) {
+  function summary(d, ts, note, refresh) {
     const date = new Date(ts).toLocaleDateString();
-    return `${esc(state.label)}: ${d.lines.length} lines, ${d.st.features.length} stations. Data from ${esc(date)}${cached ? ' (saved in your browser)' : ''}. <button type="button" id="refresh">Refresh</button>`;
+    return `${esc(state.label)}: ${d.lines.length} lines, ${d.st.features.length} stations. Data from ${esc(date)}${note ? ' ' + note : ''}.` +
+      (refresh ? ' <button type="button" id="refresh">Refresh</button>' : '');
   }
 
-  async function load(cacheKey, label, bbox, force) {
-    const seq = ++state.seq;
-    state.label = label;
-    if (cacheKey && !force) {
-      const hit = await cacheGet(cacheKey);
-      if (seq !== state.seq) return;
-      if (hit && hit.v === CACHE_VERSION) { await show(hit.d); setStatus(summary(hit.d, hit.ts, true)); return; }
-    }
-    const t0 = Date.now(); let bytes = 0, retry = false;
+  function progress(seq, label) {
+    const t0 = Date.now(); const p = { bytes: 0, retry: false, live: false };
     const tick = () => {
       if (seq !== state.seq) return;
       const s = Math.round((Date.now() - t0) / 1000);
-      setStatus(`${bytes ? 'Downloading ' + esc(label) + '… ' + fmtMB(bytes) : 'Asking OpenStreetMap for ' + esc(label) + '’s network… ' + s + ' s'}${retry ? ' (first server busy, trying another)' : ''}<div class="bar"><i></i></div>`);
+      const msg = p.bytes ? 'Downloading ' + esc(label) + '… ' + fmtMB(p.bytes)
+        : p.live ? 'Asking OpenStreetMap for ' + esc(label) + '’s network… ' + s + ' s' : 'Opening ' + esc(label) + '…';
+      setStatus(msg + (p.retry ? ' (servers busy, retrying)' : '') + '<div class="bar"><i></i></div>');
     };
-    tick(); const timer = setInterval(tick, 1000);
-    try {
-      const json = await fetchOverpass(buildQuery(bbox), n => { if (n < 0) { retry = true; bytes = 0; } else bytes = n; });
+    tick(); p.timer = setInterval(tick, 1000);
+    return p;
+  }
+
+  // Live load from Overpass (any area). Cached in the browser.
+  async function loadLive(seq, cacheKey, label, bbox, force, p) {
+    if (!force) {
+      const hit = await cacheGet(cacheKey);
       if (seq !== state.seq) return;
-      setStatus('Drawing the network…');
-      const d = processData(json);
-      const ts = Date.now();
-      if (cacheKey) cachePut(cacheKey, { v: CACHE_VERSION, ts, d });
-      await show(d);
-      setStatus(summary(d, ts, false));
+      if (hit && hit.v === CACHE_VERSION) { await show(hit.d); setStatus(summary(hit.d, hit.ts, '(saved in your browser)', true)); return; }
+    }
+    p.live = true; p.bytes = 0;
+    const json = await fetchOverpass(buildQuery(bbox), n => { if (n < 0) { p.retry = true; p.bytes = 0; } else p.bytes = n; });
+    if (seq !== state.seq) return;
+    setStatus('Drawing the network…');
+    const d = processData(json);
+    const ts = Date.now();
+    cachePut(cacheKey, { v: CACHE_VERSION, ts, d });
+    await show(d);
+    setStatus(summary(d, ts, '(live from OpenStreetMap)', true));
+  }
+
+  async function load(opts) {
+    const seq = ++state.seq;
+    state.label = opts.label;
+    const p = progress(seq, opts.label);
+    try {
+      if (opts.cityId && !opts.force) {
+        try {
+          const file = await fetchCityFile(opts.cityId, n => { p.bytes = n; });
+          if (seq !== state.seq) return;
+          await show(file);
+          setStatus(summary(file, file.generated, '(updated weekly)', false));
+          return;
+        } catch { /* no prepared file yet: fall back to live data */ }
+      }
+      await loadLive(seq, opts.cacheKey, opts.label, opts.bbox, opts.force, p);
     } catch (e) {
-      if (seq === state.seq) setStatus(`Couldn’t load ${esc(label)}: ${esc(e.message || e)}. The free OpenStreetMap servers are sometimes busy. <button type="button" id="refresh">Try again</button>`, true);
-    } finally { clearInterval(timer); }
+      if (seq === state.seq) setStatus(`Couldn’t load ${esc(opts.label)}: ${esc(e.message || e)}. The free OpenStreetMap servers are busy right now. <button type="button" id="refresh">Try again</button>`, true);
+    } finally { clearInterval(p.timer); }
   }
 
   let lastLoad = null;
-  function selectCity(id, force) {
+  function selectCity(id) {
     const c = window.CITIES.find(c => c.id === id);
     if (!c) return;
     state.cityId = id; renderCities();
     const [s, w, n, e] = c.bbox;
     mapReady.then(() => map.fitBounds([[w, s], [e, n]], { padding: 20, duration: 900 }));
-    lastLoad = () => selectCity(id, true);
-    load('city:' + id, c.name, c.bbox, force);
+    const opts = { cityId: id, cacheKey: 'city:' + id, label: c.name, bbox: c.bbox };
+    lastLoad = () => load({ ...opts, force: true });
+    load(opts);
   }
 
   // ---------- events ----------
@@ -345,8 +287,9 @@ out;`;
     state.cityId = null; renderCities();
     if (location.hash) history.replaceState(null, '', location.pathname);
     const key = 'view:' + bbox.join(',');
-    lastLoad = () => load(key, 'this area', bbox, true);
-    load(key, 'this area', bbox, false);
+    const opts = { cacheKey: key, label: 'this area', bbox };
+    lastLoad = () => load({ ...opts, force: true });
+    load(opts);
   });
 
   $('status').addEventListener('click', e => { if (e.target.id === 'refresh' && lastLoad) lastLoad(); });

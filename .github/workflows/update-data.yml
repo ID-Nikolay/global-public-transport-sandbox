@@ -1,0 +1,47 @@
+name: Update network data
+
+on:
+  workflow_dispatch:
+    inputs:
+      cities:
+        description: "Only these city ids, comma-separated (empty = all)"
+        required: false
+        default: ""
+  schedule:
+    - cron: "17 3 * * 1"   # every Monday 03:17 UTC
+  push:
+    branches: [main]
+    paths: [cities.js, network.js, scripts/build-data.mjs]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-data
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Download networks from OpenStreetMap
+        env:
+          CITIES: ${{ github.event.inputs.cities }}
+        run: node scripts/build-data.mjs
+      - name: Save updated data
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data
+          if git diff --cached --quiet; then
+            echo "No changes."
+          else
+            git commit -m "Update network data"
+            git pull --rebase origin main
+            git push
+          fi
