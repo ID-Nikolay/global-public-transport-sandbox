@@ -11,6 +11,7 @@ LAYOUT: fixed left panel (360px) beside a full-bleed map; on phones map on top, 
   --green:#00463c;--lime:#e6f5c8;--coral:#ff6f59;--focus:#1f5fbf}
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
 html,body{height:100%}
 body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 Inter,system-ui,sans-serif;display:flex;overflow:hidden}
 a{color:inherit}
