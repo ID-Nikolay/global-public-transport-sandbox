@@ -53,6 +53,8 @@ ul{list-style:none;margin:0;padding:0}
 .ln.on{background:var(--lime);color:#14201d}
 .badge{flex:none;min-width:34px;padding:2px 6px;border-radius:5px;text-align:center;font:700 12px/1.4 "Inter Tight",Inter,sans-serif;white-space:nowrap;max-width:110px;overflow:hidden;text-overflow:ellipsis}
 .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.stat{display:block;font-size:12px;color:var(--mute)}
+.ln.on .stat{color:#5b6b66}
 .empty{color:var(--mute);font-size:13px}
 footer{padding:10px 18px;font-size:12px;color:var(--mute);border-top:1px solid var(--line)}
 .maplibregl-popup-content{font:13px/1.45 Inter,sans-serif;color:#14201d;border-radius:8px;padding:10px 12px;max-width:300px}
