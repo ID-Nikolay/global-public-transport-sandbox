@@ -335,9 +335,9 @@
           cur = nxt;
         }
       }
-      // the name goes in the middle of the station's dots
-      const lx = dots.reduce((t, o) => t + o.at[0], 0) / dots.length, ly = dots.reduce((t, o) => t + o.at[1], 0) / dots.length;
-      labels.push({ type: 'Feature', properties: props, geometry: { type: 'Point', coordinates: [lx, ly] } });
+      // the name goes below the station's lowest dot (names are written underneath), so it covers none of them
+      const low = dots.reduce((m, o) => (o.at[1] < m.at[1] ? o : m), dots[0]);
+      labels.push({ type: 'Feature', properties: props, geometry: { type: 'Point', coordinates: low.at } });
     }
     return {
       pts: { type: 'FeatureCollection', features: pts },
