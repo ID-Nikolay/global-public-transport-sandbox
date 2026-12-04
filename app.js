@@ -122,6 +122,8 @@
   mapReady.then(() => {
     map.addSource('net', { type: 'geojson', data: empty });
     map.addSource('st', { type: 'geojson', data: empty });
+    map.addSource('st-link', { type: 'geojson', data: empty });
+    map.addSource('st-lab', { type: 'geojson', data: empty });
     const sortKey = ['match', ['get', 'mode'], ...MODES.flatMap(m => [m.id, m.sort]), 0];
     // Planned and under-construction lines: striped (dashed).
     map.addLayer({ id: 'lines-plan', type: 'line', source: 'net', filter: planned,
@@ -134,11 +136,22 @@
     map.addLayer({ id: 'lines-hl', type: 'line', source: 'net', filter: ['==', ['get', 'key'], ''],
       layout: { 'line-join': 'round', 'line-cap': 'round' },
       paint: { 'line-color': ['get', 'color'], 'line-width': ['interpolate', ['linear'], ['zoom'], 9, 4, 15, 10], 'line-offset': offset } });
+    // connectors between the dots of one station (dark edge, white inside)
+    map.addLayer({ id: 'st-link-case', type: 'line', source: 'st-link', minzoom: 10.5,
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: { 'line-color': '#14201d', 'line-opacity': ['case', planned, 0.5, 1], 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 3.5, 16, 10] } });
+    map.addLayer({ id: 'st-link', type: 'line', source: 'st-link', minzoom: 10.5,
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: { 'line-color': '#fff', 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 1.6, 16, 5.5] } });
+    // a dot on each line a station serves; wider where lines run side by side on one track
+    const span = ['coalesce', ['get', 'span'], 0];
     map.addLayer({ id: 'st', type: 'circle', source: 'st', minzoom: 10.5,
       paint: { 'circle-color': ['case', planned, '#e9ecea', '#fff'], 'circle-stroke-color': ['get', 'color'], 'circle-stroke-opacity': ['case', planned, 0.75, 1],
-        'circle-radius': ['interpolate', ['linear'], ['zoom'], 11, ['case', ['==', ['get', 'big'], 1], 3, 2], 16, ['case', ['==', ['get', 'big'], 1], 7, 5]],
+        'circle-radius': ['interpolate', ['linear'], ['zoom'],
+          11, ['+', ['case', ['==', ['get', 'big'], 1], 3, 2], ['*', ['min', span, 2], 1.5]],
+          16, ['+', ['case', ['==', ['get', 'big'], 1], 7, 5], ['*', ['min', span, 2], 4]]],
         'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 11, 1.2, 16, 2.5] } });
-    map.addLayer({ id: 'st-label', type: 'symbol', source: 'st', minzoom: 13,
+    map.addLayer({ id: 'st-label', type: 'symbol', source: 'st-lab', minzoom: 13,
       layout: { 'text-field': ['get', 'name'], 'text-font': ['Noto Sans Regular'], 'text-size': 12, 'text-offset': [0, 1.1], 'text-anchor': 'top', 'text-optional': true },
       paint: { 'text-color': '#14201d', 'text-halo-color': '#fff', 'text-halo-width': 1.5 } });
 
@@ -207,20 +220,156 @@
     map.setFilter('lines', ['all', modes, ['!', planned]]);
     map.setFilter('lines-plan', ['all', modes, planned]);
     map.setFilter('st', modes);
-    map.setFilter('st-label', modes);
+    // connectors are rebuilt for the line types shown; a name shows when any of its station's lines does
+    if (map.getSource('st-link')) map.getSource('st-link').setData(stationLinks());
+    map.setFilter('st-label', ['any', ...[...state.on].map(m => ['in', m, ['get', 'modes']]), false]);
     map.setFilter('lines-hl', ['==', ['get', 'key'], state.sel || '']);
     map.setPaintProperty('lines', 'line-opacity', state.sel ? 0.2 : 0.95);
     map.setPaintProperty('lines-plan', 'line-opacity', state.sel ? 0.2 : 0.95);
+  }
+
+  // ---------- stations on their lines ----------
+  // A station in the data is one point: the middle of its platforms, which is
+  // often off the tracks (e.g. between U1 and U3 at Stephansplatz). Here every
+  // station gets a dot on each line it serves, at the point of that line's track
+  // nearest to it, and the dots of one station are joined by a connector.
+  const SNAP_M = { tram: 80, metro: 150, lightrail: 150, sbahn: 250, regional: 250 };
+  function connectStations(d) {
+    const pts = [], labels = [];
+    const feats = d.net.features;
+    if (!d.st.features.length) return { pts: d.st, groups: [], labels: d.st };
+    const lat0 = d.st.features[0].geometry.coordinates[1];
+    const kx = Math.cos(lat0 * Math.PI / 180) * 111320, ky = 110540;
+    // track pieces, indexed in ~300 m cells
+    const C = 0.003, cells = new Map();
+    const cell = (x, y) => Math.floor(x / C) + ',' + Math.floor(y / C);
+    feats.forEach((f, fi) => {
+      for (const part of f.geometry.coordinates) {
+        for (let i = 1; i < part.length; i++) {
+          const a = part[i - 1], b = part[i];
+          for (let x = Math.floor(Math.min(a[0], b[0]) / C); x <= Math.floor(Math.max(a[0], b[0]) / C); x++)
+            for (let y = Math.floor(Math.min(a[1], b[1]) / C); y <= Math.floor(Math.max(a[1], b[1]) / C); y++) {
+              const k = x + ',' + y; if (!cells.has(k)) cells.set(k, []); cells.get(k).push([a, b, fi]);
+            }
+        }
+      }
+    });
+    // nearest point on a piece of track, and its distance in metres
+    const nearest = (p, a, b) => {
+      const ax = (a[0] - p[0]) * kx, ay = (a[1] - p[1]) * ky, bx = (b[0] - p[0]) * kx, by = (b[1] - p[1]) * ky;
+      const dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy;
+      const t = l2 ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / l2)) : 0;
+      return [Math.hypot(ax + t * dx, ay + t * dy), [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]];
+    };
+    const isPlanned = st => st === 'construction' || st === 'proposed';
+    // One place often has several station entries with different names, e.g.
+    // "Praterstern" (U-Bahn, tram) and "Wien Praterstern" (S-Bahn). Entries that
+    // are very close, or close with one name inside the other, are one station.
+    const norm = n => String(n).toLowerCase().replace(/\b(wien|bahnhof|bf|station|gare de|gare d'|métro)\b/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+    const list = d.st.features, parent = list.map((_, i) => i);
+    const root = i => { while (parent[i] !== i) i = parent[i] = parent[parent[i]]; return i; };
+    {
+      const grid = new Map();
+      list.forEach((f, i) => { const k = cell(...f.geometry.coordinates); if (!grid.has(k)) grid.set(k, []); grid.get(k).push(i); });
+      list.forEach((f, i) => {
+        const [x0, y0] = f.geometry.coordinates, ni = norm(f.properties.name), gx = Math.floor(x0 / C), gy = Math.floor(y0 / C);
+        for (let x = gx - 1; x <= gx + 1; x++) for (let y = gy - 1; y <= gy + 1; y++) for (const j of grid.get(x + ',' + y) || []) {
+          if (j <= i || isPlanned(f.properties.status) !== isPlanned(list[j].properties.status)) continue;
+          const [x1, y1] = list[j].geometry.coordinates, nj = norm(list[j].properties.name);
+          const dist = Math.hypot((x1 - x0) * kx, (y1 - y0) * ky);
+          const related = ni && nj && (ni === nj || ni.includes(nj) || nj.includes(ni));
+          if (dist < 60 || (related && dist < 300)) parent[root(i)] = root(j);
+        }
+      });
+    }
+    const groups = new Map();
+    list.forEach((f, i) => { const r = root(i); if (!groups.has(r)) groups.set(r, []); groups.get(r).push(f); });
+    const groups2 = []; // stations with more than one dot (joined by connectors, see stationLinks)
+
+    for (const members of groups.values()) {
+      const modesAll = new Set(members.flatMap(f => String(f.properties.modes).split(',')));
+      const ms = [...modesAll].filter(m => M[m]).sort((u, v) => M[v].sort - M[u].sort);
+      const main = members.slice().sort((u, v) => String(u.properties.name).length - String(v.properties.name).length)[0];
+      const props = { ...main.properties, modes: ms.join(','), mode: ms[0] || main.properties.mode, big: members.some(f => f.properties.big) ? 1 : 0 };
+      const planned = isPlanned(props.status);
+      // the nearest point of every line serving this station (from any of its entries)
+      const best = new Map(); // line key -> { dist, at, f }
+      for (const m of members) {
+        const p = m.geometry.coordinates, modes = new Set(String(m.properties.modes).split(','));
+        const cx = Math.floor(p[0] / C), cy = Math.floor(p[1] / C);
+        for (let x = cx - 1; x <= cx + 1; x++) for (let y = cy - 1; y <= cy + 1; y++) {
+          for (const [a, b, fi] of cells.get(x + ',' + y) || []) {
+            const f = feats[fi], fp = f.properties;
+            if (!modes.has(fp.mode) || isPlanned(fp.status) !== planned) continue;
+            const [dist, at] = nearest(p, a, b);
+            if (dist > (SNAP_M[fp.mode] || 150)) continue;
+            const cur = best.get(fp.key);
+            if (!cur || dist < cur.dist) best.set(fp.key, { dist, at, f });
+          }
+        }
+      }
+      const p = main.geometry.coordinates;
+      // lines on the same track get one dot, wide enough for all of them
+      const dots = [];
+      for (const { at, f } of [...best.values()].sort((u, v) => M[v.f.properties.mode].sort - M[u.f.properties.mode].sort)) {
+        // (and one line's two tracks, a few metres apart, also get one dot)
+        const gap = o => Math.hypot((o.at[0] - at[0]) * kx, (o.at[1] - at[1]) * ky);
+        const same = dots.find(o => gap(o) < 12 || (o.color === f.properties.color && gap(o) < 30));
+        const off = Math.abs(f.properties.off || 0);
+        if (same) { same.span = Math.max(same.span, off); continue; }
+        dots.push({ at, span: off, mode: f.properties.mode, color: f.properties.color });
+      }
+      if (!dots.length) dots.push({ at: p, span: 0, mode: props.mode, color: props.color }); // no line found: keep it where it is
+      for (const o of dots) {
+        pts.push({ type: 'Feature', properties: { ...props, mode: o.mode, color: o.color, span: o.span }, geometry: { type: 'Point', coordinates: o.at } });
+      }
+      if (dots.length > 1) groups2.push({ dots, status: props.status });
+      // the name goes below the station's lowest dot (names are written underneath), so it covers none of them
+      const low = dots.reduce((m, o) => (o.at[1] < m.at[1] ? o : m), dots[0]);
+      labels.push({ type: 'Feature', properties: props, geometry: { type: 'Point', coordinates: low.at } });
+    }
+    return {
+      pts: { type: 'FeatureCollection', features: pts },
+      groups: groups2,
+      labels: { type: 'FeatureCollection', features: labels }
+    };
+  }
+
+  // Connectors join the dots of a station whose line types are switched on:
+  // the shortest links that join them all (so hiding e.g. regional trains
+  // never leaves a tram dot hanging on its own).
+  let stationGroups = [];
+  function stationLinks() {
+    const features = [];
+    for (const { dots, status } of stationGroups) {
+      const vis = dots.filter(o => state.on.has(o.mode));
+      if (vis.length < 2) continue;
+      const done = [vis[0]], left = vis.slice(1);
+      while (left.length) {
+        let best = null;
+        for (const a of done) for (const b of left) {
+          const dd = Math.hypot(a.at[0] - b.at[0], a.at[1] - b.at[1]);
+          if (!best || dd < best[0]) best = [dd, a, b];
+        }
+        features.push({ type: 'Feature', properties: { status }, geometry: { type: 'LineString', coordinates: [best[1].at, best[2].at] } });
+        done.push(best[2]); left.splice(left.indexOf(best[2]), 1);
+      }
+    }
+    return { type: 'FeatureCollection', features };
   }
 
   async function show(d) {
     // Normalise colours (named CSS colours -> hex) so badges get readable text.
     for (const l of d.lines) l.color = validColor(l.color, M[l.mode].color);
     for (const f of d.net.features) f.properties.color = validColor(f.properties.color, M[f.properties.mode].color);
-    state.data = d; state.sel = null;
+    state.data = d; state.sel = null; state.loaded = state.loading;
     await mapReady;
     map.getSource('net').setData(d.net);
-    map.getSource('st').setData(d.st);
+    const c = connectStations(d);
+    map.getSource('st').setData(c.pts);
+    stationGroups = c.groups;
+    map.getSource('st-link').setData(stationLinks());
+    map.getSource('st-lab').setData(c.labels);
     renderModes(); renderList(); applyFilter();
   }
 
@@ -264,6 +413,7 @@
   async function load(opts) {
     const seq = ++state.seq;
     state.label = opts.label;
+    state.loading = opts.cacheKey; // the network being loaded (state.data is the old one until it arrives)
     const p = progress(seq, opts.label);
     try {
       if (opts.cityId && !opts.force) {
@@ -319,8 +469,9 @@
     state.cityId = null; renderCities();
     if (location.hash) history.replaceState(null, '', location.pathname);
     if (editor()) editor().setPlace(null);
-    if (grid()) grid().setPlace(null);
     const key = 'view:' + bbox.join(',');
+    // each area gets its own grid map (not one shared "this area" map)
+    if (grid()) grid().setPlace(key, 'This area');
     const opts = { cacheKey: key, label: 'this area', bbox };
     lastLoad = () => load({ ...opts, force: true });
     load(opts);
@@ -352,7 +503,8 @@
   });
 
   // Used by the grid designer to build a starting map from the loaded network.
-  window.GPTSApp.network = () => ({ data: state.data, cityId: state.cityId, label: state.label });
+  // (data is null while a new city's network is still loading, so nothing is built from the previous city)
+  window.GPTSApp.network = () => ({ data: state.loaded === state.loading ? state.data : null, loading: state.loaded !== state.loading, cityId: state.cityId, label: state.label });
 
   // ---------- start ----------
   renderCities(); renderModes();
