@@ -25,8 +25,8 @@ A browser-based public transport sandbox built on real maps, covering the whole 
 - One canvas per city, saved in your browser
 - Stations: "Add stations" (shortcut `S`), then click a grid point to place a station. Click a station to rename it, make it an interchange or delete it (`Delete` key); drag it to move it. "Select and move" is shortcut `V`
 - Lines: "Draw lines" (shortcut `L`), then click stations (or empty grid points) one after another; click the last station again or press `Enter` to finish. Lines only run horizontally, vertically or at 45°; a stretch that needs a bend gets one, and clicking a stretch of the selected line flips the bend. Lines that share a stretch are drawn side by side. Each line has a name, label, colour and type, and can be reversed or deleted
-- Station names are placed automatically on a side without a line
-- Coming next: movable labels, rivers and zones, export (see the GitHub Project)
+- Station names are placed automatically where they don't overlap lines, stations or other names. Drag a name to put it on another side, or pick its position (8 sides or "Automatic") and angle (level or turned 45°) on the station card
+- Coming next: rivers and zones, export (see the GitHub Project)
 
 **Next steps**
 1. Simulation: station catchment population, ridership estimates, construction costs, budget

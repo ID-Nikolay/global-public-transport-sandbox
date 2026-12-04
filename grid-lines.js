@@ -84,6 +84,18 @@
     return { key, pts, bend: pts.length > 2 };
   }
 
+  // All drawn stretches as world-px polylines (used to keep station names off lines).
+  Grid.lineGeometry = doc => {
+    const shared = segments(doc), out = [];
+    for (const l of doc.lines || []) {
+      for (let i = 0; i < l.stops.length - 1; i++) {
+        const a = l.stops[i], b = l.stops[i + 1];
+        if (doc.stations[a] && doc.stations[b] && a !== b) out.push(segmentPath(doc, shared, l, a, b).pts);
+      }
+    }
+    return out;
+  };
+
   const d = pts => 'M' + pts.map(p => p[0].toFixed(1) + ' ' + p[1].toFixed(1)).join('L');
 
   // ---------- drawing ----------
