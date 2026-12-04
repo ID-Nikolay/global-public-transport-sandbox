@@ -228,21 +228,29 @@
   }
 
   // Order a line's stations: minimum spanning tree, longest path = the line,
-  // what's left = branches (each as its own path from where it leaves).
+  // what's left = branches (each as its own path from where it leaves). A link
+  // far longer than the line's usual links means stations are missing from the
+  // data there: the line is split at that gap instead of drawn across it.
   function orderStops(ids, stations) {
     const n = ids.length, xy = ids.map(i => stations[i].xy);
     const d = (a, b) => Math.hypot(xy[a][0] - xy[b][0], xy[a][1] - xy[b][1]);
     // Prim's algorithm
     const inTree = new Array(n).fill(false), best = new Array(n).fill(Infinity), from = new Array(n).fill(-1);
-    const adj = Array.from({ length: n }, () => []);
+    const tree = [];
     best[0] = 0;
     for (let k = 0; k < n; k++) {
       let u = -1;
       for (let i = 0; i < n; i++) if (!inTree[i] && (u < 0 || best[i] < best[u])) u = i;
       inTree[u] = true;
-      if (from[u] >= 0) { adj[u].push(from[u]); adj[from[u]].push(u); }
+      if (from[u] >= 0) tree.push([u, from[u], d(u, from[u])]);
       for (let v = 0; v < n; v++) if (!inTree[v]) { const w = d(u, v); if (w < best[v]) { best[v] = w; from[v] = u; } }
     }
+    const lens = tree.map(e => e[2]).sort((a, b) => a - b);
+    const med = lens[Math.floor(lens.length / 2)] || 0;
+    const gap = Math.max(3000, med * 5);
+    const adj = Array.from({ length: n }, () => []);
+    for (const [u, v, w] of tree) if (w <= gap) { adj[u].push(v); adj[v].push(u); }
+
     // farthest node (by distance along the tree) from a start, with the path to it
     const far = (start, blocked) => {
       const dist = new Map([[start, 0]]), prev = new Map(), stack = [start];
@@ -255,24 +263,29 @@
       return path.reverse();
     };
     const taken = new Set();
-    const first = far(0, taken);
-    const main = far(first[first.length - 1], taken);
-    main.forEach(i => taken.add(i));
     const paths = [];
-    // a ring: the two ends lie close together compared with the line's length
-    const len = main.slice(1).reduce((s, v, i) => s + d(main[i], v), 0);
-    const ring = main.length > 6 && d(main[0], main[main.length - 1]) < Math.max(2500, len * 0.08);
-    paths.push({ stops: (ring ? [...main, main[0]] : main).map(i => ids[i]), ring });
-    // branches: from every station on a path, walk into the untaken part of the tree
-    const queue = [...main];
-    while (queue.length) {
-      const u = queue.shift();
-      for (const v of adj[u]) {
-        if (taken.has(v)) continue;
-        const b = far(v, taken);
-        b.forEach(i => taken.add(i));
-        queue.push(...b);
-        if (b.length >= 1) paths.push({ stops: [u, ...b].map(i => ids[i]), branch: true });
+    // every connected piece of the line (usually just one)
+    for (let s0 = 0; s0 < n; s0++) {
+      if (taken.has(s0)) continue;
+      const first = far(s0, taken);
+      const main = far(first[first.length - 1], taken);
+      main.forEach(i => taken.add(i));
+      if (main.length < 2) continue;
+      // a ring: the two ends lie close together compared with the line's length
+      const len = main.slice(1).reduce((t, v, i) => t + d(main[i], v), 0);
+      const ring = main.length > 6 && d(main[0], main[main.length - 1]) < Math.max(2500, len * 0.08);
+      paths.push({ stops: (ring ? [...main, main[0]] : main).map(i => ids[i]), ring, branch: paths.length > 0 });
+      // branches: from every station on a path, walk into the untaken part of the tree
+      const queue = [...main];
+      while (queue.length) {
+        const u = queue.shift();
+        for (const v of adj[u]) {
+          if (taken.has(v)) continue;
+          const b = far(v, taken);
+          b.forEach(i => taken.add(i));
+          queue.push(...b);
+          paths.push({ stops: [u, ...b].map(i => ids[i]), branch: true });
+        }
       }
     }
     return paths;
@@ -316,46 +329,75 @@
     const typical = Math.max(2.5, MIN_D * 1.5);
     for (const p of P.values()) { p[0] *= typical / med; p[1] *= typical / med; }
 
-    // stations with exactly two neighbours: lines should run straight through
-    // them, so bundles bend between stations rather than at them
-    const nb = new Map();
-    for (const [a, b] of E) {
-      if (!nb.has(a)) nb.set(a, new Set()); if (!nb.has(b)) nb.set(b, new Set());
-      nb.get(a).add(b); nb.get(b).add(a);
-    }
-    const through = [...nb].filter(([, s]) => s.size === 2).map(([i, s]) => [i, ...s]);
-
-    // pull links towards straight / 45° and keep stations at least ~1 cell apart
-    for (let it = 0; it < 120; it++) {
-      const k = 0.25 * (1 - it / 140);
-      for (const [i, a, b] of through) {
-        const p = P.get(i), pa = P.get(a), pb = P.get(b);
-        p[0] += ((pa[0] + pb[0]) / 2 - p[0]) * k * 0.4;
-        p[1] += ((pa[1] + pb[1]) / 2 - p[1]) * k * 0.4;
-      }
-      for (const [a, b] of E) {
-        const pa = P.get(a), pb = P.get(b);
-        const vx = pb[0] - pa[0], vy = pb[1] - pa[1], L = Math.max(Math.hypot(vx, vy), MIN_D * 1.1); // stations on a line spread along it rather than buckle sideways
-        let best = DIRS[0], bd = -Infinity;
-        for (const dir of DIRS) { const dot = (vx * dir[0] + vy * dir[1]); if (dot > bd) { bd = dot; best = dir; } }
-        const tx = pa[0] + best[0] * L - pb[0], ty = pa[1] + best[1] * L - pb[1];
-        pb[0] += tx * k / 2; pb[1] += ty * k / 2;
-        pa[0] -= tx * k / 2; pa[1] -= ty * k / 2;
-      }
-      // spacing (only nearby pairs, via a 2-cell index)
-      const idx = new Map();
-      for (const [i, p] of P) { const key = Math.floor(p[0] / 2) + ',' + Math.floor(p[1] / 2); if (!idx.has(key)) idx.set(key, []); idx.get(key).push(i); }
-      for (const [i, p] of P) {
-        const gx = Math.floor(p[0] / 2), gy = Math.floor(p[1] / 2);
-        for (let x = gx - 1; x <= gx + 1; x++) for (let y = gy - 1; y <= gy + 1; y++) {
-          for (const j of idx.get(x + ',' + y) || []) {
-            if (j <= i) continue;
-            const q = P.get(j), dx = q[0] - p[0], dy = q[1] - p[1], dd = Math.hypot(dx, dy);
-            if (dd >= MIN_D) continue;
-            const push = (MIN_D - dd) / 2, ux = dd ? dx / dd : 1, uy = dd ? dy / dd : 0;
-            p[0] -= ux * push; p[1] -= uy * push; q[0] += ux * push; q[1] += uy * push;
-          }
+    // ---- each line as a few straight runs ----
+    // Simplify the line's real course (Douglas-Peucker) into a few pieces; every
+    // link on a piece gets that piece's direction, rounded to straight or 45°.
+    const geo = new Map([...P].map(([i, p]) => [i, p.slice()]));
+    const want = new Map(); // edge key -> { a, b, vx, vy, n }: summed wished directions (from a to b)
+    const realLen = new Map(); // edge key -> real length
+    const dirOf = (dx, dy) => { const k = Math.round(Math.atan2(dy, dx) / (Math.PI / 4)); return [Math.round(Math.cos(k * Math.PI / 4)), Math.round(Math.sin(k * Math.PI / 4))]; };
+    const simplify = (pts, tol) => {
+      const keep = new Set([0, pts.length - 1]);
+      const rec = (i, j) => {
+        if (j <= i + 1) return;
+        const [ax, ay] = pts[i], [bx, by] = pts[j];
+        let best = -1, bd = tol;
+        for (let k = i + 1; k < j; k++) {
+          const d = distSeg(pts[k], [ax, ay], [bx, by]);
+          if (d > bd) { bd = d; best = k; }
         }
+        if (best >= 0) { keep.add(best); rec(i, best); rec(best, j); }
+      };
+      rec(0, pts.length - 1);
+      return [...keep].sort((x, y) => x - y);
+    };
+    for (const o of out) {
+      const st = o.stops;
+      if (st.length < 2) continue;
+      const pts = st.map(i => geo.get(i));
+      let len = 0; for (let k = 1; k < pts.length; k++) len += Math.hypot(pts[k][0] - pts[k - 1][0], pts[k][1] - pts[k - 1][1]);
+      // a piece may stray from the real course by about a link and a half
+      const brk = simplify(pts, Math.max(typical * 1.5, len * 0.04));
+      for (let r = 0; r < brk.length - 1; r++) {
+        const i0 = brk[r], i1 = brk[r + 1];
+        const [ux, uy] = dirOf(pts[i1][0] - pts[i0][0], pts[i1][1] - pts[i0][1]);
+        for (let k = i0 + 1; k <= i1; k++) {
+          const a = st[k - 1], b = st[k];
+          if (a === b) continue;
+          const key = a < b ? a + ',' + b : b + ',' + a, sgn = a < b ? 1 : -1;
+          if (!want.has(key)) want.set(key, { a: Math.min(a, b), b: Math.max(a, b), vx: 0, vy: 0 });
+          const w = want.get(key);
+          w.vx += sgn * ux; w.vy += sgn * uy;
+          realLen.set(key, Math.hypot(geo.get(a)[0] - geo.get(b)[0], geo.get(a)[1] - geo.get(b)[1]));
+        }
+      }
+    }
+    // the link's target step on the grid: straight (n, 0) or diagonal (m, m),
+    // about evenly spaced (real distances only stretch it a little)
+    const minStep = Math.ceil(MIN_D), minDiag = Math.max(1, Math.ceil(MIN_D / Math.SQRT2));
+    const links = [];
+    for (const [key, w] of want) {
+      const [ux, uy] = (w.vx || w.vy) ? dirOf(w.vx, w.vy) : dirOf(geo.get(w.b)[0] - geo.get(w.a)[0], geo.get(w.b)[1] - geo.get(w.a)[1]);
+      const L = Math.min(Math.max(typical * 0.8 + realLen.get(key) * 0.2, MIN_D), typical * 2.5);
+      const n = ux && uy ? Math.max(minDiag, Math.round(L / Math.SQRT2)) : Math.max(minStep, Math.round(L));
+      links.push([w.a, w.b, ux * n, uy * n]);
+    }
+    // ---- solve: every link as close as possible to its target step, every
+    // station gently held near its real place (least squares, Gauss-Seidel) ----
+    const HOLD = 0.03;
+    const touch = new Map();
+    for (const l of links) { for (const i of [l[0], l[1]]) { if (!touch.has(i)) touch.set(i, []); touch.get(i).push(l); } }
+    for (let it = 0; it < 1500; it++) {
+      for (const [i, p] of P) {
+        const ls = touch.get(i); if (!ls) continue;
+        const g = geo.get(i);
+        let sx = HOLD * g[0], sy = HOLD * g[1], wsum = HOLD;
+        for (const [a, b, tx, ty] of ls) {
+          if (a === i) { const q = P.get(b); sx += q[0] - tx; sy += q[1] - ty; }
+          else { const q = P.get(a); sx += q[0] + tx; sy += q[1] + ty; }
+          wsum += 1;
+        }
+        p[0] = sx / wsum; p[1] = sy / wsum;
       }
     }
 
@@ -418,8 +460,8 @@
     // how sharply a line turns at a station: 0 straight, 1 = 45°, 2 = 90°, 3 = 135°
     const turnCost = (p, q, r) => {
       const d1 = dirAt(p, q), d2 = dirAt(q, r);
-      const t = Math.abs(((d2 - d1) % 8 + 12) % 8 - 4);
-      return [0, 1, 2.5, 6, 10][4 - t] || 0;
+      const t = Math.abs(((d2 - d1) % 8 + 12) % 8 - 4); // 0 = straight on … 4 = back
+      return [0, 1, 2.5, 6, 10][t];
     };
     const local = i => {
       let c = 0;
