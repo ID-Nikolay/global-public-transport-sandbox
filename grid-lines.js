@@ -53,12 +53,20 @@
     });
   }
 
-  // Every stretch between two stations, with the lines on it in a fixed order.
-  // A stretch is always routed from the station whose id sorts first, so lines
-  // going either way share exactly the same path and sit neatly side by side.
-  function segments(doc) {
+  // Every stretch between two stations, with the lines on it in order from right
+  // to left (looking from the station whose id sorts first). A stretch is always
+  // routed from that station, so lines going either way share exactly the same
+  // path and sit neatly side by side.
+  //
+  // The order keeps lines from crossing: two lines on a stretch are compared by
+  // following them onwards until they part. The one that turns off further to
+  // the right goes on the right. If they never part ahead, the same is done
+  // looking back. Lines that share their whole route keep a fixed order.
+  function stretches(doc) {
     const shared = new Map();
-    for (const l of doc.lines || []) {
+    const lines = doc.lines || [];
+    const index = new Map(lines.map((l, i) => [l.id, i]));
+    for (const l of lines) {
       for (let i = 0; i < l.stops.length - 1; i++) {
         const a = l.stops[i], b = l.stops[i + 1];
         if (!doc.stations[a] || !doc.stations[b] || a === b) continue;
@@ -69,19 +77,119 @@
         if (l.bends && l.bends[key]) s.flip = true;
       }
     }
+    const byId = new Map(lines.map(l => [l.id, l]));
+    const P = id => doc.stations[id];
+    // the stop after v on line l, travelling from u to v
+    const next = (l, u, v) => {
+      for (let i = 0; i < l.stops.length; i++) {
+        if (l.stops[i] !== v) continue;
+        if (l.stops[i - 1] === u && l.stops[i + 1] !== undefined) return l.stops[i + 1];
+        if (l.stops[i + 1] === u && l.stops[i - 1] !== undefined) return l.stops[i - 1];
+      }
+      return undefined;
+    };
+    // how far to the right of the way u -> v the stop w lies (-1 left … 1 right)
+    const right = (u, v, w) => {
+      if (w === undefined || !P(w)) return 0;
+      const dx = P(v).gx - P(u).gx, dy = P(v).gy - P(u).gy, wx = P(w).gx - P(v).gx, wy = P(w).gy - P(v).gy;
+      const l = Math.hypot(dx, dy) * Math.hypot(wx, wy);
+      return l ? (dx * wy - dy * wx) / l : 0;
+    };
+    // which way a line runs along p -> q
+    const forward = (l, p, q) => l.stops.some((x, i) => x === p && l.stops[i + 1] === q);
+    const compare = (A, B, p, q) => {
+      // look ahead (towards q), then back (towards p)
+      for (const [u0, v0, sign] of [[p, q, 1], [q, p, -1]]) {
+        let u = u0, v = v0;
+        for (let step = 0; step < 80; step++) {
+          const na = next(A, u, v), nb = next(B, u, v);
+          if (na === undefined && nb === undefined) break;
+          if (na !== nb) {
+            const ra = right(u, v, na), rb = right(u, v, nb);
+            if (Math.abs(ra - rb) > 1e-6) return sign * (rb - ra);
+            break;
+          }
+          u = v; v = na;
+        }
+      }
+      // same route: a fixed order, kept the same way round along the route
+      const ia = index.get(A.id), ib = index.get(B.id);
+      const ref = ia < ib ? A : B;
+      return (forward(ref, p, q) ? 1 : -1) * (ia - ib);
+    };
+    for (const [key, s] of shared) {
+      if (s.lines.length < 2) continue;
+      const [p, q] = key.split('|');
+      s.lines.sort((x, y) => compare(byId.get(x), byId.get(y), p, q));
+    }
     return shared;
   }
 
+  // The same doc is drawn several times per change (lines, stations, names):
+  // remember the last result while nothing that matters has changed.
+  let memo = { sig: null, data: null };
+  function segments(doc) {
+    const sig = JSON.stringify([(doc.lines || []).map(l => [l.id, l.stops, l.bends]), Object.entries(doc.stations).map(([k, v]) => [k, v.gx, v.gy])]);
+    if (memo.sig !== sig) memo = { sig, data: stretches(doc) };
+    return memo.data;
+  }
+
+  // One stretch of line l from a to b: its points (in travel direction) and its
+  // sideways offset (px, positive = left of the travel direction).
   function segmentPath(doc, shared, l, a, b) {
     const key = a < b ? a + '|' + b : b + '|' + a;
     const s = shared.get(key);
     const [p, q] = a < b ? [a, b] : [b, a];
     const sp = doc.stations[p], sq = doc.stations[q];
     let pts = route([sp.gx * G, sp.gy * G], [sq.gx * G, sq.gy * G], s.flip);
-    const slot = s.lines.indexOf(l.id) - (s.lines.length - 1) / 2;
-    pts = offset(pts, slot * LW);
+    // slot 0 = rightmost; offset() shifts to the left of p -> q for positive values
+    const o = (s.lines.indexOf(l.id) - (s.lines.length - 1) / 2) * LW;
+    pts = offset(pts, o);
     if (a > b) pts = pts.slice().reverse();
-    return { key, pts, bend: pts.length > 2 };
+    return { key, pts, bend: pts.length > 2, o: a < b ? o : -o, n: s.lines.length };
+  }
+
+  // A whole line as one path, with rounded corners at bends and stations.
+  // Corners of lines side by side share a centre, so the curves nest
+  // (inner lines turn tighter, outer lines wider) and never overlap.
+  function linePath(doc, shared, l, R, Rs) {
+    const v = []; // [x, y, offset, at a station?]
+    for (let i = 0; i < l.stops.length - 1; i++) {
+      const a = l.stops[i], b = l.stops[i + 1];
+      if (!doc.stations[a] || !doc.stations[b] || a === b) continue;
+      const sg = segmentPath(doc, shared, l, a, b);
+      for (const [j, pt] of sg.pts.entries()) {
+        const last = v[v.length - 1];
+        if (j === 0 && last && Math.hypot(last[0] - pt[0], last[1] - pt[1]) < 0.5) { last[2] = (last[2] + sg.o) / 2; continue; }
+        v.push([pt[0], pt[1], sg.o, j === 0 || j === sg.pts.length - 1]);
+      }
+    }
+    if (v.length < 2) return '';
+    let out = 'M' + v[0][0].toFixed(1) + ' ' + v[0][1].toFixed(1);
+    for (let i = 1; i < v.length - 1; i++) {
+      const [ax, ay] = v[i - 1], [bx, by, o, atStation] = v[i], [cx, cy] = v[i + 1];
+      const l1 = Math.hypot(bx - ax, by - ay), l2 = Math.hypot(cx - bx, cy - by);
+      if (l1 < 0.01 || l2 < 0.01) { out += 'L' + bx.toFixed(1) + ' ' + by.toFixed(1); continue; }
+      const u1 = [(bx - ax) / l1, (by - ay) / l1], u2 = [(cx - bx) / l2, (cy - by) / l2];
+      const cross = u1[0] * u2[1] - u1[1] * u2[0], dot = Math.max(-1, Math.min(1, u1[0] * u2[0] + u1[1] * u2[1]));
+      const turn = Math.acos(dot);
+      if (turn < 0.05) { out += 'L' + bx.toFixed(1) + ' ' + by.toFixed(1); continue; }
+      // the inside of a right turn is the right side (negative offset)
+      // at a station the line must pass through it: a tight turn, hidden under the station's bar
+      const radius = atStation ? Rs : Math.max(4, R + o * Math.sign(cross));
+      const t = Math.min(radius * Math.tan(turn / 2), l1 / 2, l2 / 2);
+      out += 'L' + (bx - u1[0] * t).toFixed(1) + ' ' + (by - u1[1] * t).toFixed(1) +
+        'Q' + bx.toFixed(1) + ' ' + by.toFixed(1) + ' ' + (bx + u2[0] * t).toFixed(1) + ' ' + (by + u2[1] * t).toFixed(1);
+    }
+    const e = v[v.length - 1];
+    return out + 'L' + e[0].toFixed(1) + ' ' + e[1].toFixed(1);
+  }
+  // corner radius for bends between stations (wide enough for the widest
+  // bundle to curve in nested arcs) and at stations (tight)
+  function cornerRadius(shared) {
+    let n = 1;
+    for (const s of shared.values()) n = Math.max(n, s.lines.length);
+    return [Math.max(G * 0.9, (n / 2) * LW + 14), LW * 0.75];
   }
 
   Grid.route = route;
@@ -98,6 +206,27 @@
     return out;
   };
 
+  // Where lines meet each station: the shifted end points of every stretch,
+  // with the direction of the stretch there (used to draw wide stations).
+  Grid.stationPorts = doc => {
+    const shared = segments(doc), ports = new Map();
+    const add = (id, p, q) => {
+      const dx = q[0] - p[0], dy = q[1] - p[1], len = Math.hypot(dx, dy) || 1;
+      if (!ports.has(id)) ports.set(id, []);
+      ports.get(id).push({ x: p[0], y: p[1], ux: dx / len, uy: dy / len });
+    };
+    for (const l of doc.lines || []) {
+      for (let i = 0; i < l.stops.length - 1; i++) {
+        const a = l.stops[i], b = l.stops[i + 1];
+        if (!doc.stations[a] || !doc.stations[b] || a === b) continue;
+        const pts = segmentPath(doc, shared, l, a, b).pts;
+        add(a, pts[0], pts[1]);
+        add(b, pts[pts.length - 1], pts[pts.length - 2]);
+      }
+    }
+    return ports;
+  };
+
   const d = pts => 'M' + pts.map(p => p[0].toFixed(1) + ' ' + p[1].toFixed(1)).join('L');
 
   // ---------- drawing ----------
@@ -111,18 +240,22 @@
     if (Grid.tool !== 'line') drawingId = null;
     const act = lineSel() || drawingId;
     const shared = segments(doc);
-    let html = '';
+    const [R, Rs] = cornerRadius(shared);
+    let html = '', hits = '';
     const lines = (doc.lines || []).slice().sort((a, b) => (a.id === act) - (b.id === act));
     for (const l of lines) {
       const dim = act && l.id !== act ? ' dim' : '';
+      const path = linePath(doc, shared, l, R, Rs);
+      if (path) html += `<path class="g-ln${dim}" d="${path}" style="stroke:${esc(l.color)}" stroke-width="${LW}"/>`;
+      // click areas stay per stretch, so a stretch's bend can be flipped
       for (let i = 0; i < l.stops.length - 1; i++) {
         const a = l.stops[i], b = l.stops[i + 1];
         if (!doc.stations[a] || !doc.stations[b] || a === b) continue;
         const sg = segmentPath(doc, shared, l, a, b);
-        html += `<path class="g-ln${dim}" d="${d(sg.pts)}" style="stroke:${esc(l.color)}" stroke-width="${LW}"/>` +
-          `<path class="g-ln-hit" data-ln="${esc(l.id)}" data-seg="${esc(sg.key)}"${sg.bend ? ' data-bend="1"' : ''} d="${d(sg.pts)}"/>`;
+        hits += `<path class="g-ln-hit" data-ln="${esc(l.id)}" data-seg="${esc(sg.key)}"${sg.bend ? ' data-bend="1"' : ''} d="${d(sg.pts)}"/>`;
       }
     }
+    html += hits;
     // dashed preview from the last station to the mouse while drawing
     const dl = drawingId && lineById(doc, drawingId);
     const last = dl && doc.stations[dl.stops[dl.stops.length - 1]];

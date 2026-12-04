@@ -55,7 +55,8 @@
         }
       }
     }
-    const labels = placeLabels(doc, used);
+    const shapes = stationShapes(doc);
+    const labels = placeLabels(doc, used, shapes);
     let html = '';
     // the selected station is drawn last, so it's on top
     const ids = Object.keys(doc.stations).sort((a, b) => (a === sel) - (b === sel));
@@ -64,14 +65,71 @@
       const t = T[s.type] || T.single;
       const lb = labels[id];
       html += `<g class="g-st${id === sel ? ' sel' : ''}" data-st="${esc(id)}" transform="translate(${s.gx * G} ${s.gy * G})">` +
-        (id === sel ? `<circle class="g-st-ring" r="${t.r + 6}"/>` : '') +
-        `<circle class="g-st-hit" r="${Math.max(t.r + 6, 14)}"/>` +
-        `<circle class="g-st-dot" r="${t.r}" stroke-width="${t.w}"${t.id === 'single' && served[id] && served[id].length === 1 ? ` style="stroke:${esc(served[id][0])}"` : ''}/>` +
+        drawShape(shapes.get(id), t, id === sel, t.id === 'single' && served[id] && served[id].length === 1 ? served[id][0] : null) +
         `<text class="g-st-name${id === sel ? ' sel' : ''}" data-lb="1" x="${lb.x}" y="${lb.y}" text-anchor="${lb.a}"${lb.rot ? ` transform="rotate(-45 ${lb.x} ${lb.y})"` : ''}>${esc(s.name)}</text></g>`;
     }
     layer.innerHTML = html;
     renderPanel(doc);
   });
+
+  // ---------- station shapes ----------
+  // A station on one line is a circle on that line. Where several lines stop
+  // side by side, the station is a rounded bar across all of them (like on
+  // printed metro maps), turned to the direction most lines run in.
+  function stationShapes(doc) {
+    const ports = Grid.stationPorts ? Grid.stationPorts(doc) : new Map();
+    const out = new Map();
+    for (const id of Object.keys(doc.stations)) {
+      const s = doc.stations[id], t = T[s.type] || T.single;
+      const cx = s.gx * G, cy = s.gy * G;
+      const ps = (ports.get(id) || []).map(p => ({ ...p, x: p.x - cx, y: p.y - cy }));
+      // distinct points where lines meet the station
+      const pts = [];
+      for (const p of ps) if (!pts.some(q => Math.hypot(q.x - p.x, q.y - p.y) < 1)) pts.push(p);
+      if (pts.length < 2) {
+        const p = pts[0] || { x: 0, y: 0 };
+        out.set(id, { kind: 'circle', x: p.x, y: p.y, r: t.r, ext: t.r + Math.hypot(p.x, p.y) });
+        continue;
+      }
+      // the direction most lines run in (ignoring which way)
+      const votes = new Map();
+      for (const p of ps) {
+        let a = Math.round(Math.atan2(p.uy, p.ux) / (Math.PI / 4)); a = ((a % 4) + 4) % 4;
+        votes.set(a, (votes.get(a) || 0) + 1);
+      }
+      // lines all one way: a bar across them, turned with them. Lines meeting
+      // from different directions: an upright box (unless all are diagonal)
+      const axes = [...votes.keys()];
+      const main = axes.length === 1 ? axes[0] * 45 : axes.every(a => a % 2) ? 45 : 0;
+      const ux = Math.cos(main * Math.PI / 180), uy = Math.sin(main * Math.PI / 180);
+      let a0 = Infinity, a1 = -Infinity, b0 = Infinity, b1 = -Infinity;
+      for (const p of pts) {
+        const a = p.x * ux + p.y * uy, b = -p.x * uy + p.y * ux;
+        a0 = Math.min(a0, a); a1 = Math.max(a1, a); b0 = Math.min(b0, b); b1 = Math.max(b1, b);
+      }
+      const r = s.type === 'interchange' ? 8 : 6.5, w = s.type === 'interchange' ? 4 : 3;
+      out.set(id, {
+        kind: 'bar', angle: main, r, w,
+        x: a0 - r, y: b0 - r, wd: a1 - a0 + 2 * r, ht: b1 - b0 + 2 * r,
+        ext: r + Math.max(Math.abs(a0), Math.abs(a1), Math.abs(b0), Math.abs(b1))
+      });
+    }
+    return out;
+  }
+
+  function drawShape(sh, t, selected, colour) {
+    if (!sh || sh.kind === 'circle') {
+      const x = sh ? sh.x : 0, y = sh ? sh.y : 0;
+      return (selected ? `<circle class="g-st-ring" cx="${x}" cy="${y}" r="${t.r + 6}"/>` : '') +
+        `<circle class="g-st-hit" cx="${x}" cy="${y}" r="${Math.max(t.r + 6, 14)}"/>` +
+        `<circle class="g-st-dot" cx="${x}" cy="${y}" r="${t.r}" stroke-width="${t.w}"${colour ? ` style="stroke:${esc(colour)}"` : ''}/>`;
+    }
+    const rot = `transform="rotate(${sh.angle})"`;
+    return `<g ${rot}>` +
+      (selected ? `<rect class="g-st-ring" x="${sh.x - 6}" y="${sh.y - 6}" width="${sh.wd + 12}" height="${sh.ht + 12}" rx="${sh.r + 6}"/>` : '') +
+      `<rect class="g-st-hit" x="${sh.x - 6}" y="${sh.y - 6}" width="${sh.wd + 12}" height="${sh.ht + 12}" rx="${sh.r + 6}"/>` +
+      `<rect class="g-st-dot" x="${sh.x}" y="${sh.y}" width="${sh.wd}" height="${sh.ht}" rx="${sh.r}" stroke-width="${sh.w}"/></g>`;
+  }
 
   // ---------- station names (labels) ----------
   // Eight sides around a station. A label is either placed by hand
@@ -116,10 +174,11 @@
 
   // Hand-placed labels first, then each automatic label takes the side that
   // collides least with its own lines, other lines, stations and labels.
-  function placeLabels(doc, used) {
+  function placeLabels(doc, used, shapes) {
     const out = {}, placed = [];
     const ids = Object.keys(doc.stations);
-    const R = id => (T[doc.stations[id].type] || T.single).r;
+    // how far a station's shape reaches from its grid point
+    const R = id => { const sh = shapes && shapes.get(id); return sh ? Math.max(sh.ext, (T[doc.stations[id].type] || T.single).r) : (T[doc.stations[id].type] || T.single).r; };
     // points along every line, every 8 px, indexed in 64 px cells
     const PC = 64, pts = new Map();
     const pkey = (x, y) => Math.floor(x / PC) + ',' + Math.floor(y / PC);
