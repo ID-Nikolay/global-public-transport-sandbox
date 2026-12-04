@@ -298,13 +298,23 @@
       if (a !== b) edges.set(a < b ? a + ',' + b : b + ',' + a, [a, b]);
     }
     const E = [...edges.values()];
+    // how many lines share the busiest link: stations need room for the whole
+    // bundle (8 px per line on a 40 px grid) plus their bar
+    const per = new Map();
+    for (const o of out) for (let i = 1; i < o.stops.length; i++) {
+      const a = o.stops[i - 1], b = o.stops[i], k = a < b ? a + ',' + b : b + ',' + a;
+      if (!per.has(k)) per.set(k, new Set());
+      per.get(k).add(o.info.key);
+    }
+    const bundle = Math.max(1, ...[...per.values()].map(x => x.size));
+    const MIN_D = Math.max(1.4, bundle * 8 / 40 + 0.7);
     // scale so a typical link is about 2.5 grid cells long (room for names)
     const lens = E.map(([a, b]) => Math.hypot(P.get(a)[0] - P.get(b)[0], P.get(a)[1] - P.get(b)[1])).filter(x => x > 0).sort((x, y) => x - y);
     const med = lens[Math.floor(lens.length / 2)] || 1;
-    for (const p of P.values()) { p[0] *= 2.5 / med; p[1] *= 2.5 / med; }
+    const typical = Math.max(2.5, MIN_D * 1.5);
+    for (const p of P.values()) { p[0] *= typical / med; p[1] *= typical / med; }
 
     // pull links towards straight / 45° and keep stations at least ~1 cell apart
-    const MIN_D = 1.4;
     for (let it = 0; it < 120; it++) {
       const k = 0.25 * (1 - it / 140);
       for (const [a, b] of E) {
