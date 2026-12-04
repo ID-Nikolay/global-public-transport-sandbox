@@ -18,12 +18,19 @@ A browser-based public transport sandbox built on real maps, covering the whole 
 - Name, label, colour and type per line, with station count and length
 - Your plan is saved in your browser (one per city). "Share link" puts the whole plan into a link; "Download" saves it as GeoJSON
 
+**Step 3: grid designer (in progress)**
+- "View" switch: "Real map" or "Grid designer"
+- The grid designer is a schematic map canvas (like a classic metro map) for each city: a snap-to-grid drawing area. Drag to move around, scroll or pinch to zoom, `+`/`-` and the arrow keys work too, `0` goes back to the middle
+- Undo/redo (Ctrl/⌘ + Z, Ctrl/⌘ + Shift + Z)
+- One canvas per city, saved in your browser
+- Coming next: stations, lines at 0/45/90°, labels, rivers and zones, export (see the GitHub Project)
+
 **Next steps**
 1. Simulation: station catchment population, ridership estimates, construction costs, budget
 
 ## How it works
 
-There's no server and no build step. It's a static website (`index.html`, `style.css`, `app.js`, `editor.js`, `network.js`, `cities.js`) hosted on GitHub Pages.
+There's no server and no build step. It's a static website (`index.html`, `style.css`, `app.js`, `editor.js`, `grid.js`, `network.js`, `cities.js`) hosted on GitHub Pages.
 
 - Networks come from OpenStreetMap route relations (`route=train|subway|light_rail|tram`) via the public Overpass API.
 - Starter cities are prepared in advance: the **Update network data** workflow (GitHub → Actions) downloads OpenStreetMap region files from Geofabrik, extracts the rail routes with osmium (`scripts/build-data.mjs`) every Monday, whenever `cities.js` changes, or when you start it by hand. It saves one file per city in `data/`, so those cities open instantly and don't depend on the busy public servers. If Geofabrik can't be reached, the script falls back to the same region file on download.openstreetmap.fr, and a city that still fails is retried once after 5 minutes. A city that fails anyway keeps its previous data file.

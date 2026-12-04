@@ -109,6 +109,7 @@
   // Used by editor.js
   window.GPTSApp = { map, mapReady, M, MODES, esc, badge };
   const editor = () => window.GPTSEditor;
+  const grid = () => window.GPTSGrid;
   const empty = { type: 'FeatureCollection', features: [] };
   const widthExpr = i => ['match', ['get', 'mode'], ...MODES.flatMap(m => [m.id, m.w[i]]), 2];
   const width = ['interpolate', ['linear'], ['zoom'], 9, widthExpr(0), 15, widthExpr(1)];
@@ -286,6 +287,7 @@
     if (!c) return;
     state.cityId = id; renderCities();
     if (editor()) editor().setPlace(id);
+    if (grid()) grid().setPlace(id, c.name);
     const [s, w, n, e] = c.bbox;
     mapReady.then(() => map.fitBounds([[w, s], [e, n]], { padding: 20, duration: 900 }));
     const opts = { cityId: id, cacheKey: 'city:' + id, label: c.name, bbox: c.bbox };
@@ -306,7 +308,7 @@
   }
   window.addEventListener('hashchange', () => {
     const city = readHash();
-    if (city === 'view') { if (editor()) editor().setPlace(null); } else selectCity(city);
+    if (city === 'view') { if (editor()) editor().setPlace(null); if (grid()) grid().setPlace(null); } else selectCity(city);
   });
 
   $('loadView').addEventListener('click', () => {
@@ -316,6 +318,7 @@
     state.cityId = null; renderCities();
     if (location.hash) history.replaceState(null, '', location.pathname);
     if (editor()) editor().setPlace(null);
+    if (grid()) grid().setPlace(null);
     const key = 'view:' + bbox.join(',');
     const opts = { cacheKey: key, label: 'this area', bbox };
     lastLoad = () => load({ ...opts, force: true });
@@ -352,7 +355,7 @@
   // editor.js loads after this file, so wait for it before reading the link
   window.addEventListener('DOMContentLoaded', () => {
     const start = readHash();
-    if (start === 'view') { if (editor()) editor().setPlace(null); return; }
+    if (start === 'view') { if (editor()) editor().setPlace(null); if (grid()) grid().setPlace(null); return; }
     selectCity(window.CITIES.some(c => c.id === start) ? start : 'vienna');
   });
 }

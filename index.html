@@ -34,11 +34,20 @@
   </section>
 
   <section>
+    <h2>View</h2>
+    <div id="viewSwitch" class="chips" role="group" aria-label="View">
+      <button type="button" class="chip on" data-v="map">Real map</button>
+      <button type="button" class="chip" data-v="grid">Grid designer</button>
+    </div>
+    <p class="gridonly gnote">Design a schematic map of this city on a grid. Drag to move around, scroll or pinch to zoom. Stations and lines come next.</p>
+  </section>
+
+  <section class="maponly">
     <h2>Modes</h2>
     <div id="modes"></div>
   </section>
 
-  <section id="editor">
+  <section id="editor" class="maponly">
     <div class="row">
       <h2>Your plan</h2>
       <span id="planNote" class="note" role="status" aria-live="polite"></span>
@@ -59,7 +68,7 @@
     <div id="shareBox" hidden><input id="shareUrl" type="text" readonly aria-label="Share link"></div>
   </section>
 
-  <section class="lines">
+  <section class="lines maponly">
     <div class="row">
       <h2>Lines</h2>
       <span>
@@ -78,11 +87,13 @@
   </footer>
 </aside>
 <main id="map" aria-label="Map"></main>
+<main id="grid" aria-label="Grid designer"></main>
 
 <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
 <script src="network.js"></script>
 <script src="cities.js"></script>
 <script src="app.js"></script>
 <script src="editor.js"></script>
+<script src="grid.js"></script>
 </body>
 </html>
