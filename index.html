@@ -39,7 +39,18 @@
       <button type="button" class="chip on" data-v="map">Real map</button>
       <button type="button" class="chip" data-v="grid">Grid designer</button>
     </div>
-    <p class="gridonly gnote">Design a schematic map of this city on a grid. Drag to move around, scroll or pinch to zoom. Stations and lines come next.</p>
+    <p class="gridonly gnote">Design a schematic map of this city on a grid. Drag to move around, scroll or pinch to zoom. Lines come next.</p>
+  </section>
+
+  <section class="gridonly" id="gridTools">
+    <h2>Grid tools</h2>
+    <div id="gTool" class="chips" role="group" aria-label="Tool">
+      <button type="button" class="chip on" data-t="select" title="Shortcut: V">Select and move</button>
+      <button type="button" class="chip" data-t="station" title="Shortcut: S">Add stations</button>
+    </div>
+    <p id="gHelp" class="gnote"></p>
+    <div id="gCard" class="ucard" hidden></div>
+    <p id="gCount" class="gnote"></p>
   </section>
 
   <section class="maponly">
@@ -95,5 +106,6 @@
 <script src="app.js"></script>
 <script src="editor.js"></script>
 <script src="grid.js"></script>
+<script src="grid-stations.js"></script>
 </body>
 </html>

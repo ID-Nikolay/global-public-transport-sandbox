@@ -1,5 +1,5 @@
 // Global Public Transport Sandbox Editor — grid designer (schematic map).
-// Step 1 (issue #6): the canvas. A snap-to-grid drawing area with zoom, pan
+// The canvas (issue #6): A snap-to-grid drawing area with zoom, pan
 // and undo/redo, one canvas per city, saved in this browser.
 // Stations (#7), lines (#8), labels (#9) and map extras (#10) are drawn on top
 // of this canvas later; they register a renderer with GPTSGrid.onRender().
@@ -18,6 +18,7 @@
   let view = null;               // { x, y, k }: screen = world * k + (x, y)
   let past = [], future = [];    // undo / redo history (JSON snapshots)
   const renderers = [];
+  const placeListeners = [];
   let active = false;            // is the grid view showing?
 
   // ---------- canvas ----------
@@ -111,16 +112,36 @@
   }, { passive: false });
 
   // Drag with one finger / the mouse to pan, pinch with two fingers to zoom.
+  // Tools (stations, lines…) register with addTool(): a tool can take over a
+  // drag that starts on one of its things (down) or react to a plain click.
+  const tools = [];
   const pointers = new Map();
   let pinch = null;
+  let press = null; // { x, y, moved, drag }: the current one-finger press
+  const CLICK_PX = 4;
+
+  function ctx(e) {
+    const r = size();
+    const sx = e.clientX - r.left, sy = e.clientY - r.top;
+    return { sx, sy, ...snap(sx, sy), target: e.target, event: e };
+  }
+
   svg.addEventListener('pointerdown', e => {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
     svg.setPointerCapture(e.pointerId);
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    svg.classList.add('panning');
-    if (pointers.size === 2) {
+    if (pointers.size === 1) {
+      press = { x: e.clientX, y: e.clientY, moved: false, drag: null };
+      const c = ctx(e);
+      for (const t of tools) { const d = t.down && t.down(c); if (d) { press.drag = d; break; } }
+      if (!press.drag) svg.classList.add('panning');
+    } else if (pointers.size === 2) {
+      // a second finger turns any drag into a pinch
+      if (press && press.drag && press.drag.cancel) press.drag.cancel();
+      press = null;
       const [a, b] = [...pointers.values()];
       pinch = { d: Math.hypot(a.x - b.x, a.y - b.y) };
+      svg.classList.add('panning');
     }
   });
   svg.addEventListener('pointermove', e => {
@@ -128,11 +149,15 @@
     const prev = pointers.get(e.pointerId);
     if (!prev) {
       hover = snap(e.clientX - r.left, e.clientY - r.top); showPos();
+      for (const t of tools) if (t.hover) t.hover(ctx(e));
       return;
     }
     const cur = { x: e.clientX, y: e.clientY };
     pointers.set(e.pointerId, cur);
-    if (pointers.size === 1) {
+    if (pointers.size === 1 && press) {
+      if (!press.moved && Math.hypot(cur.x - press.x, cur.y - press.y) > CLICK_PX) press.moved = true;
+      if (!press.moved) return;
+      if (press.drag) { const c = ctx(e); hover = { gx: c.gx, gy: c.gy }; showPos(); press.drag.move(c); return; }
       panBy(cur.x - prev.x, cur.y - prev.y);
     } else if (pointers.size === 2 && pinch) {
       const [a, b] = [...pointers.values()];
@@ -146,7 +171,14 @@
     hover = null; showPos();
   });
   const release = e => {
+    const p = pointers.get(e.pointerId);
     pointers.delete(e.pointerId);
+    if (press && p && e.type === 'pointerup') {
+      const c = ctx(e);
+      if (press.drag) { if (press.drag.up) press.drag.up(c, press.moved); }
+      else if (!press.moved) { for (const t of tools) if (t.click && t.click(c)) break; }
+    } else if (press && press.drag && press.drag.cancel) press.drag.cancel();
+    if (!pointers.size) press = null;
     if (pointers.size < 2) pinch = null;
     if (!pointers.size) svg.classList.remove('panning');
   };
@@ -173,8 +205,12 @@
 
   // ---------- undo / redo ----------
   // Every change to the drawing goes through commit(), so it can be undone.
-  function commit(next) {
-    past.push(JSON.stringify(doc));
+  // before: a snapshot from snapshot(), for changes that were made step by step
+  // (e.g. while dragging) and are saved as one undo step at the end.
+  const snapshot = () => JSON.stringify(doc);
+  function commit(next, before) {
+    if (before === JSON.stringify(next)) { afterChange(); return; } // nothing changed
+    past.push(before || JSON.stringify(doc));
     if (past.length > 200) past.shift();
     future = [];
     doc = next;
@@ -193,6 +229,8 @@
     afterChange();
   }
   function afterChange() { save(); render(); }
+  // Redraw without making an undo step (live preview while dragging or typing).
+  function preview() { saveSoon(); render(); }
   function updateHistoryButtons() {
     $('gUndo').disabled = !past.length;
     $('gRedo').disabled = !future.length;
@@ -229,6 +267,7 @@
     past = []; future = [];
     $('gTitle').textContent = label || 'This area';
     if (active) { if (!view) view = centre(); applyView(); }
+    for (const fn of placeListeners) fn();
     render();
   }
 
@@ -254,6 +293,7 @@
     if (!active || /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName)) return;
     const mod = e.ctrlKey || e.metaKey;
     const k = e.key.toLowerCase();
+    for (const t of tools) if (t.key && t.key(e)) { e.preventDefault(); return; }
     if (mod && k === 'z' && !e.shiftKey) { e.preventDefault(); undo(); }
     else if (mod && (k === 'y' || (k === 'z' && e.shiftKey))) { e.preventDefault(); redo(); }
     else if (mod) return;
@@ -275,8 +315,10 @@
     snap, toScreen,
     get doc() { return doc; },
     get view() { return view; },
-    commit, undo, redo,
+    commit, undo, redo, snapshot, preview,
     onRender(fn) { renderers.push(fn); fn(world, doc, view); },
+    addTool(t) { tools.push(t); },
+    onPlace(fn) { placeListeners.push(fn); },
     get active() { return active; }
   };
 
