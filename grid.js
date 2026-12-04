@@ -201,16 +201,25 @@
 
   // Show everything that's been drawn, or the middle of the canvas if it's empty.
   function fit() {
-    const pts = Object.values(doc.stations);
-    if (!pts.length) { view = centre(); applyView(); saveSoon(); return; }
-    const xs = pts.map(s => s.gx), ys = pts.map(s => s.gy);
-    const r = size(), pad = 80;
-    const w = (Math.max(...xs) - Math.min(...xs)) * G || G, h = (Math.max(...ys) - Math.min(...ys)) * G || G;
+    if (!Object.keys(doc.stations).length) { view = centre(); applyView(); saveSoon(); return; }
+    // size of everything drawn (lines, stations and their names), in world px
+    let x1 = Infinity, y1 = Infinity, x2 = -Infinity, y2 = -Infinity;
+    for (const g of world.querySelectorAll('.g-lines, .g-stations')) {
+      const b = g.getBBox();
+      if (!b.width && !b.height) continue;
+      x1 = Math.min(x1, b.x); y1 = Math.min(y1, b.y); x2 = Math.max(x2, b.x + b.width); y2 = Math.max(y2, b.y + b.height);
+    }
+    if (!isFinite(x1)) {
+      const xs = Object.values(doc.stations).map(s => s.gx * G), ys = Object.values(doc.stations).map(s => s.gy * G);
+      x1 = Math.min(...xs); x2 = Math.max(...xs); y1 = Math.min(...ys); y2 = Math.max(...ys);
+    }
+    const r = size(), pad = 40;
+    const w = Math.max(x2 - x1, G), h = Math.max(y2 - y1, G);
     const k = Math.min(MAX_K, Math.max(MIN_K, Math.min((r.width - pad * 2) / w, (r.height - pad * 2) / h)));
-    const cx = (Math.max(...xs) + Math.min(...xs)) / 2 * G, cy = (Math.max(...ys) + Math.min(...ys)) / 2 * G;
-    view = { x: r.width / 2 - cx * k, y: r.height / 2 - cy * k, k };
+    view = { x: r.width / 2 - (x1 + x2) / 2 * k, y: r.height / 2 - (y1 + y2) / 2 * k, k };
     applyView(); saveSoon();
   }
+
 
   // ---------- undo / redo ----------
   // Every change to the drawing goes through commit(), so it can be undone.
@@ -259,6 +268,49 @@
   function select(kind, id) { sel = kind && id ? { kind, id } : null; render(); }
   $('gTool').addEventListener('click', e => { const b = e.target.closest('.chip'); if (b) setTool(b.dataset.t); });
 
+  // ---------- share links ----------
+  // The drawing is compressed into the link: #vienna/grid=…
+  let shared = false;      // looking at a shared map that isn't saved yet
+  let pendingCode = null;  // map from a share link, opened when its city loads
+  const toB64 = buf => { let s = ''; for (const b of buf) s += String.fromCharCode(b); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); };
+  const fromB64 = t => Uint8Array.from(atob(t.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+  async function encode(d) {
+    const st = new Blob([JSON.stringify(d)]).stream().pipeThrough(new CompressionStream('deflate-raw'));
+    return toB64(new Uint8Array(await new Response(st).arrayBuffer()));
+  }
+  async function decode(code) {
+    const st = new Blob([fromB64(code)]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+    const d = JSON.parse(await new Response(st).text());
+    if (!d || typeof d.stations !== 'object' || !Array.isArray(d.lines)) throw new Error('not a grid map');
+    return d;
+  }
+  function note(text) { $('gSaved').textContent = text; }
+  function renderShareBar() {
+    $('gSharedBar').hidden = !shared;
+    if (!shared) note('Your map is saved in this browser automatically.');
+  }
+  async function openCode(code) {
+    try {
+      doc = await decode(code);
+      shared = true; past = []; future = []; sel = null;
+      show(true); render(); fit();
+    } catch { note('That share link is broken.'); }
+    history.replaceState(null, '', location.pathname + location.search + (place ? '#' + place : ''));
+    renderShareBar();
+  }
+  $('gShare').addEventListener('click', async () => {
+    if (!Object.keys(doc.stations).length) { note('Draw something first.'); return; }
+    try {
+      const url = location.origin + location.pathname + location.search + '#' + (place || 'view') + '/grid=' + await encode(doc);
+      $('gShareUrl').value = url; $('gShareBox').hidden = false;
+      try { await navigator.clipboard.writeText(url); note('Link copied. Anyone with it can open a copy of this map.'); }
+      catch { note('Copy the link below. Anyone with it can open a copy of this map.'); }
+      $('gShareUrl').select();
+    } catch { note('Sharing isn’t supported in this browser.'); }
+  });
+  $('gKeep').addEventListener('click', () => { shared = false; save(); renderShareBar(); note('Saved as your map for this city.'); });
+  $('gDrop').addEventListener('click', () => { shared = false; setPlace(place, $('gTitle').textContent); });
+
   // ---------- storage (one canvas per city) ----------
   const storeKey = () => 'gpts-grid:' + (place || 'view');
   function load() {
@@ -269,6 +321,7 @@
     return null;
   }
   function save() {
+    if (shared) return; // a shared map isn't saved until "Save as my map"
     try { localStorage.setItem(storeKey(), JSON.stringify({ v: 1, view, doc })); } catch { /* storage unavailable */ }
   }
   let saveTimer = null;
@@ -283,9 +336,12 @@
     past = []; future = [];
     $('gTitle').textContent = label || 'This area';
     if (active) { if (!view) view = centre(); applyView(); }
-    sel = null;
+    sel = null; shared = false;
+    $('gShareBox').hidden = true;
     for (const fn of placeListeners) fn();
     render();
+    renderShareBar();
+    if (pendingCode) { const code = pendingCode; pendingCode = null; openCode(code); }
   }
 
   // ---------- switching between real map and grid ----------
@@ -326,6 +382,7 @@
   window.addEventListener('resize', () => { if (active && view) applyView(); });
 
   // Used by the next grid features (stations, lines, labels, extras).
+  let startGrid = false;
   window.GPTSGrid = {
     G,
     setPlace,
@@ -340,11 +397,13 @@
     get sel() { return sel; },
     select,
     onPlace(fn) { placeListeners.push(fn); },
-    get active() { return active; }
+    get active() { return active; },
+    // called by app.js for a #city/grid=… link, before the city loads
+    openShared(code) { pendingCode = code; startGrid = true; },
+    note
   };
 
   // start in the view used last time
-  let startGrid = false;
-  try { startGrid = localStorage.getItem('gpts-view') === 'grid'; } catch { /* storage unavailable */ }
+  try { if (!startGrid) startGrid = localStorage.getItem('gpts-view') === 'grid'; } catch { /* storage unavailable */ }
   window.addEventListener('DOMContentLoaded', () => show(startGrid));
 }

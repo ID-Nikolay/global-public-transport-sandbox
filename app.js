@@ -304,6 +304,7 @@
   function readHash() {
     const [city, extra] = decodeURIComponent(location.hash.slice(1)).split('/');
     if (extra && extra.startsWith('plan=') && editor()) editor().openShared(extra.slice(5));
+    if (extra && extra.startsWith('grid=') && grid()) grid().openShared(extra.slice(5));
     return city;
   }
   window.addEventListener('hashchange', () => {

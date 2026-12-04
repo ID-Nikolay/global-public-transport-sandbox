@@ -61,6 +61,22 @@
     <div id="gLineCard" class="ucard" hidden></div>
   </section>
 
+  <section class="gridonly" id="gridShare">
+    <h2>Save and share</h2>
+    <div id="gSharedBar" class="shared" hidden>
+      This is a shared grid map.
+      <button type="button" id="gKeep">Save as my map</button>
+      <button type="button" id="gDrop">Back to my map</button>
+    </div>
+    <p id="gSaved" class="gnote" role="status" aria-live="polite">Your map is saved in this browser automatically.</p>
+    <div class="tools">
+      <button type="button" id="gShare">Share link</button>
+      <button type="button" id="gPng">Download PNG</button>
+      <button type="button" id="gSvg">Download SVG</button>
+    </div>
+    <div id="gShareBox" hidden><input id="gShareUrl" type="text" readonly aria-label="Share link"></div>
+  </section>
+
   <section class="maponly">
     <h2>Modes</h2>
     <div id="modes"></div>
@@ -116,5 +132,6 @@
 <script src="grid.js"></script>
 <script src="grid-stations.js"></script>
 <script src="grid-lines.js"></script>
+<script src="grid-export.js"></script>
 </body>
 </html>
