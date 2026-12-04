@@ -9,7 +9,7 @@ A browser-based public transport sandbox built on real maps, covering the whole 
 - Starter cities: Vienna, Frankfurt Rhein-Main, Rotterdam – The Hague (one combined system), Paris – Île-de-France, London, Moscow, New York
 - "Load networks in the current map view" works for any city in the world
 - Mode toggles, a searchable line list, click a line to highlight it, click the map for line and station details
-- Every station sits on each line it serves: a dot on each line's track, joined by a white connector (e.g. Stephansplatz: U1 and U3; Praterstern: U1, U2, tram and S-Bahn). Station entries that are one place under two names ("Praterstern" / "Wien Praterstern") count as one station
+- Every station sits on each line it serves. A stop on one line is a dot in the line's colour; an interchange, or a stop on several lines side by side, is one white shape with a dark edge over all its lines (like on printed maps): a bar across lines side by side, capsules between platforms close together, and thin walking links to parts of the station further away (e.g. Stephansplatz: one capsule over U1 and U3; Praterstern: U1, S-Bahn and U2 together, a walking link to the tram). Station entries that are one place under two names ("Praterstern" / "Wien Praterstern") count as one station
 - Network data is saved in your browser after the first load, so a city opens instantly the next time
 
 **Step 2: plan your own lines (this version)**
