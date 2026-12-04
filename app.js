@@ -217,7 +217,7 @@
     // Normalise colours (named CSS colours -> hex) so badges get readable text.
     for (const l of d.lines) l.color = validColor(l.color, M[l.mode].color);
     for (const f of d.net.features) f.properties.color = validColor(f.properties.color, M[f.properties.mode].color);
-    state.data = d; state.sel = null;
+    state.data = d; state.sel = null; state.loaded = state.loading;
     await mapReady;
     map.getSource('net').setData(d.net);
     map.getSource('st').setData(d.st);
@@ -264,6 +264,7 @@
   async function load(opts) {
     const seq = ++state.seq;
     state.label = opts.label;
+    state.loading = opts.cacheKey; // the network being loaded (state.data is the old one until it arrives)
     const p = progress(seq, opts.label);
     try {
       if (opts.cityId && !opts.force) {
@@ -319,8 +320,9 @@
     state.cityId = null; renderCities();
     if (location.hash) history.replaceState(null, '', location.pathname);
     if (editor()) editor().setPlace(null);
-    if (grid()) grid().setPlace(null);
     const key = 'view:' + bbox.join(',');
+    // each area gets its own grid map (not one shared "this area" map)
+    if (grid()) grid().setPlace(key, 'This area');
     const opts = { cacheKey: key, label: 'this area', bbox };
     lastLoad = () => load({ ...opts, force: true });
     load(opts);
@@ -352,7 +354,8 @@
   });
 
   // Used by the grid designer to build a starting map from the loaded network.
-  window.GPTSApp.network = () => ({ data: state.data, cityId: state.cityId, label: state.label });
+  // (data is null while a new city's network is still loading, so nothing is built from the previous city)
+  window.GPTSApp.network = () => ({ data: state.loaded === state.loading ? state.data : null, loading: state.loaded !== state.loading, cityId: state.cityId, label: state.label });
 
   // ---------- start ----------
   renderCities(); renderModes();
