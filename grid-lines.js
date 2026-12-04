@@ -84,6 +84,8 @@
     return { key, pts, bend: pts.length > 2 };
   }
 
+  Grid.route = route;
+
   // All drawn stretches as world-px polylines (used to keep station names off lines).
   Grid.lineGeometry = doc => {
     const shared = segments(doc), out = [];

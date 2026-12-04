@@ -241,7 +241,7 @@
   Grid.addTool({
     // Pressing on a station selects it; dragging moves it from grid point to grid point.
     down(c) {
-      if (Grid.tool === 'line') return null; // lines use station clicks while drawing
+      if (Grid.tool !== 'select' && Grid.tool !== 'station') return null; // other tools use clicks on stations while drawing
       const g = c.target.closest && c.target.closest('[data-st]');
       if (!g) return null;
       const id = g.dataset.st;

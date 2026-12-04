@@ -148,3 +148,17 @@ body[data-view=grid] .gridonly{display:block}
 #gLineCard .gnote{margin:0 0 10px}
 #gridShare .gnote{margin:0 0 10px}
 #gSharedBar{margin-bottom:10px}
+/* grid designer: rivers and zones */
+#gsvg[data-tool=river],#gsvg[data-tool=zone]{cursor:crosshair}
+.g-river{fill:none;stroke:light-dark(#b9dcf4,#1f4a66);stroke-linecap:round;stroke-linejoin:round;pointer-events:none}
+.g-river-name{font:italic 500 12px Inter,sans-serif;fill:light-dark(#3d7fb3,#9cc9ea);pointer-events:none}
+.g-zone{fill-opacity:.12;stroke-width:2;stroke-dasharray:8 6;stroke-linejoin:round;pointer-events:none}
+.g-zone.sel,.g-river.sel{filter:drop-shadow(0 0 2px var(--focus))}
+.g-zone-name{font:700 12px Inter,sans-serif;letter-spacing:.06em;fill-opacity:.85;pointer-events:none}
+.g-ex-hit{fill:none;stroke:transparent;stroke-width:14;pointer-events:stroke;cursor:pointer}
+.g-ex-hit.fill{fill:transparent;pointer-events:all}
+#gsvg:not([data-tool=select]) .g-ex-hit{cursor:inherit}
+.g-ex-draft{fill:none;stroke:var(--mute);stroke-width:2;stroke-dasharray:6 6;pointer-events:none}
+.g-vx{fill:#fff;stroke:var(--focus);stroke-width:2;cursor:move}
+#gExCard{margin-top:12px}
+#gExCard .gnote{margin:0 0 10px}
