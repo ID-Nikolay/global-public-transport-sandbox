@@ -23,7 +23,8 @@
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
   const DEFAULT_ON = new Set(['sbahn', 'metro', 'lightrail']);
-  const NEAR_M = 120;          // a station counts as on a line within this distance of its track
+  const NEAR_M = 120;          // a station counts as on a line within this distance of its track…
+  const NEAR_RAIL_M = 250;     // …or this for trains: big stations' markers can sit far from the tracks
   const MAX_STATIONS = 800;    // above this the grid map gets unwieldy
   const chosen = new Set(DEFAULT_ON);
 
@@ -151,8 +152,8 @@
     const ck = (x, y) => Math.floor(x / CELL) + ',' + Math.floor(y / CELL);
     stations.forEach((s, i) => { for (const q of s.pts) { const k = ck(...q); if (!cells.has(k)) cells.set(k, new Set()); cells.get(k).add(i); } });
     const nearby = (a, b) => {
-      const x1 = Math.floor((Math.min(a[0], b[0]) - NEAR_M) / CELL), x2 = Math.floor((Math.max(a[0], b[0]) + NEAR_M) / CELL);
-      const y1 = Math.floor((Math.min(a[1], b[1]) - NEAR_M) / CELL), y2 = Math.floor((Math.max(a[1], b[1]) + NEAR_M) / CELL);
+      const x1 = Math.floor((Math.min(a[0], b[0]) - NEAR_RAIL_M) / CELL), x2 = Math.floor((Math.max(a[0], b[0]) + NEAR_RAIL_M) / CELL);
+      const y1 = Math.floor((Math.min(a[1], b[1]) - NEAR_RAIL_M) / CELL), y2 = Math.floor((Math.max(a[1], b[1]) + NEAR_RAIL_M) / CELL);
       const out = new Set();
       for (let x = x1; x <= x2; x++) for (let y = y1; y <= y2; y++) { const c = cells.get(x + ',' + y); if (c) for (const i of c) out.add(i); }
       return out;
@@ -172,13 +173,14 @@
     for (const L of data.lines) {
       if (!modes.has(L.mode) || L.status || !parts.has(L.key) || !inBox(L.bbox, box)) continue;
       // stations on this line's track
+      const near = L.mode === 'sbahn' || L.mode === 'regional' ? NEAR_RAIL_M : NEAR_M;
       const on = new Set();
       for (const part of parts.get(L.key)) {
         const xy = part.map(proj);
         for (let i = 1; i < xy.length; i++) {
           for (const si of nearby(xy[i - 1], xy[i])) {
             if (on.has(si) || !stations[si].modes.has(L.mode)) continue;
-            if (stations[si].pts.some(q => distSeg(q, xy[i - 1], xy[i]) < NEAR_M)) on.add(si);
+            if (stations[si].pts.some(q => distSeg(q, xy[i - 1], xy[i]) < near)) on.add(si);
           }
         }
       }
@@ -314,9 +316,23 @@
     const typical = Math.max(2.5, MIN_D * 1.5);
     for (const p of P.values()) { p[0] *= typical / med; p[1] *= typical / med; }
 
+    // stations with exactly two neighbours: lines should run straight through
+    // them, so bundles bend between stations rather than at them
+    const nb = new Map();
+    for (const [a, b] of E) {
+      if (!nb.has(a)) nb.set(a, new Set()); if (!nb.has(b)) nb.set(b, new Set());
+      nb.get(a).add(b); nb.get(b).add(a);
+    }
+    const through = [...nb].filter(([, s]) => s.size === 2).map(([i, s]) => [i, ...s]);
+
     // pull links towards straight / 45° and keep stations at least ~1 cell apart
     for (let it = 0; it < 120; it++) {
       const k = 0.25 * (1 - it / 140);
+      for (const [i, a, b] of through) {
+        const p = P.get(i), pa = P.get(a), pb = P.get(b);
+        p[0] += ((pa[0] + pb[0]) / 2 - p[0]) * k * 0.4;
+        p[1] += ((pa[1] + pb[1]) / 2 - p[1]) * k * 0.4;
+      }
       for (const [a, b] of E) {
         const pa = P.get(a), pb = P.get(b);
         const vx = pb[0] - pa[0], vy = pb[1] - pa[1], L = Math.max(Math.hypot(vx, vy), 1.2);

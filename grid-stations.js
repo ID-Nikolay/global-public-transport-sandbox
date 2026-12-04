@@ -99,8 +99,12 @@
       }
       // lines all one way: a bar across them, turned with them. Lines meeting
       // from different directions: an upright box (unless all are diagonal)
-      const axes = [...votes.keys()];
-      const main = axes.length === 1 ? axes[0] * 45 : axes.every(a => a % 2) ? 45 : 0;
+      // a bundle turning by 45° at the station: a bar halfway between both directions
+      const axes = [...votes.keys()].sort();
+      const half = axes.length === 2 && ((axes[1] - axes[0]) === 1 || (axes[0] === 0 && axes[1] === 3));
+      const main = axes.length === 1 ? axes[0] * 45
+        : half ? (axes[0] === 0 && axes[1] === 3 ? 157.5 : (axes[0] + axes[1]) * 22.5)
+        : axes.every(a => a % 2) ? 45 : 0;
       const ux = Math.cos(main * Math.PI / 180), uy = Math.sin(main * Math.PI / 180);
       let a0 = Infinity, a1 = -Infinity, b0 = Infinity, b1 = -Infinity;
       for (const p of pts) {
