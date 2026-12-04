@@ -24,7 +24,9 @@
   const HELP = {
     select: 'Click a station or line to edit it. Drag a station to move it. Drag empty space to move around.',
     station: 'Click a grid point to place a station. Click a station to select it.',
-    line: 'Click stations (or empty grid points) one after another to draw a line. Click the last station again, or press Enter, to finish.'
+    line: 'Click stations (or empty grid points) one after another to draw a line. Click the last station again, or press Enter, to finish.',
+    river: 'Click grid points along the river. Click the last point again, or press Enter, to finish.',
+    zone: 'Click grid points around the zone. Click the first point again, or press Enter, to close it.'
   };
   let active = false;            // is the grid view showing?
 
@@ -201,10 +203,10 @@
 
   // Show everything that's been drawn, or the middle of the canvas if it's empty.
   function fit() {
-    if (!Object.keys(doc.stations).length) { view = centre(); applyView(); saveSoon(); return; }
+    if (!Object.keys(doc.stations).length && !(doc.extras || []).length) { view = centre(); applyView(); saveSoon(); return; }
     // size of everything drawn (lines, stations and their names), in world px
     let x1 = Infinity, y1 = Infinity, x2 = -Infinity, y2 = -Infinity;
-    for (const g of world.querySelectorAll('.g-lines, .g-stations')) {
+    for (const g of world.querySelectorAll('.g-extras, .g-lines, .g-stations')) {
       const b = g.getBBox();
       if (!b.width && !b.height) continue;
       x1 = Math.min(x1, b.x); y1 = Math.min(y1, b.y); x2 = Math.max(x2, b.x + b.width); y2 = Math.max(y2, b.y + b.height);
@@ -257,7 +259,8 @@
   $('gRedo').addEventListener('click', redo);
 
   function render() {
-    if (sel && !(sel.kind === 'station' ? doc.stations[sel.id] : (doc.lines || []).some(l => l.id === sel.id))) sel = null; // e.g. after undo
+    // e.g. after undo
+    if (sel && !(sel.kind === 'station' ? doc.stations[sel.id] : (sel.kind === 'line' ? doc.lines || [] : doc.extras || []).some(x => x.id === sel.id))) sel = null;
     svg.dataset.tool = tool;
     for (const b of document.querySelectorAll('#gTool .chip')) b.classList.toggle('on', b.dataset.t === tool);
     $('gHelp').textContent = HELP[tool];

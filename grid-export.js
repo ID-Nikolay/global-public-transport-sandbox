@@ -15,6 +15,10 @@
     .g-ln{fill:none;stroke-linecap:round;stroke-linejoin:round}
     .g-st-dot{fill:#fff;stroke:#14201d}
     .g-st-name{font:600 13px ${FONT};fill:#14201d;paint-order:stroke;stroke:#fff;stroke-width:4px;stroke-linejoin:round}
+    .g-river{fill:none;stroke:#b9dcf4;stroke-linecap:round;stroke-linejoin:round}
+    .g-river-name{font:italic 500 12px ${FONT};fill:#3d7fb3}
+    .g-zone{fill-opacity:.12;stroke-width:2;stroke-dasharray:8 6;stroke-linejoin:round}
+    .g-zone-name{font:700 12px ${FONT};letter-spacing:.06em;fill-opacity:.85}
     .t{font:700 22px ${FONT};fill:#14201d}
     .f{font:400 11px ${FONT};fill:#7a8a85}`;
 
@@ -22,8 +26,8 @@
 
   function buildSvg() {
     const world = $('gWorld');
-    const parts = [world.querySelector('.g-lines'), world.querySelector('.g-stations')].filter(Boolean);
-    if (!Object.keys(Grid.doc.stations).length || !parts.length) return null;
+    const parts = [world.querySelector('.g-extras'), world.querySelector('.g-lines'), world.querySelector('.g-stations')].filter(Boolean);
+    if ((!Object.keys(Grid.doc.stations).length && !(Grid.doc.extras || []).length) || !parts.length) return null;
 
     // size of the drawing (in world px, the groups have no transform of their own)
     let x1 = Infinity, y1 = Infinity, x2 = -Infinity, y2 = -Infinity;
@@ -41,7 +45,7 @@
     // copy what's drawn, without the editing helpers (click areas, selection, previews)
     const body = parts.map(g => {
       const c = g.cloneNode(true);
-      c.querySelectorAll('.g-ln-hit, .g-ln-draft, .g-st-ring, .g-st-hit').forEach(n => n.remove());
+      c.querySelectorAll('.g-ln-hit, .g-ln-draft, .g-st-ring, .g-st-hit, .g-ex-hit, .g-ex-draft, .g-vx').forEach(n => n.remove());
       c.querySelectorAll('.dim, .sel').forEach(n => n.classList.remove('dim', 'sel'));
       c.querySelectorAll('*').forEach(n => { for (const a of [...n.attributes]) if (a.name.startsWith('data-')) n.removeAttribute(a.name); });
       c.removeAttribute('class');
