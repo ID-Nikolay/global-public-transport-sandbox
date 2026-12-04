@@ -35,11 +35,13 @@
     return n;
   }
   function renderPanel() {
-    const { data, cityId, label } = App.network();
+    const { data, cityId, label, loading } = App.network();
     if (!data) {
       $('gaModes').innerHTML = '';
       $('gaBuild').disabled = true;
-      $('gaIntro').textContent = 'Open a city on the real map first; its network is used to build the grid map.';
+      $('gaIntro').textContent = loading
+        ? `Loading ${label || 'this area'}’s network… The button works as soon as it has arrived.`
+        : 'Open a city on the real map first; its network is used to build the grid map.';
       return;
     }
     const box = cityBox(cityId, data);
@@ -175,6 +177,32 @@
       // stations on this line's track
       const near = L.mode === 'sbahn' || L.mode === 'regional' ? NEAR_RAIL_M : NEAR_M;
       const on = new Set();
+      // this line's own track, indexed in 500 m cells (to check long links)
+      const TC = 500, track = new Map();
+      for (const part of parts.get(L.key)) {
+        const xy = part.map(proj);
+        for (let i = 1; i < xy.length; i++) {
+          const a = xy[i - 1], b = xy[i];
+          for (let x = Math.floor(Math.min(a[0], b[0]) / TC); x <= Math.floor(Math.max(a[0], b[0]) / TC); x++)
+            for (let y = Math.floor(Math.min(a[1], b[1]) / TC); y <= Math.floor(Math.max(a[1], b[1]) / TC); y++) {
+              const k = x + ',' + y; if (!track.has(k)) track.set(k, []); track.get(k).push([a, b]);
+            }
+        }
+      }
+      const toTrack = p => {
+        let best = Infinity;
+        const cx = Math.floor(p[0] / TC), cy = Math.floor(p[1] / TC);
+        for (let x = cx - 2; x <= cx + 2; x++) for (let y = cy - 2; y <= cy + 2; y++) for (const [a, b] of track.get(x + ',' + y) || []) best = Math.min(best, distSeg(p, a, b));
+        return best;
+      };
+      // a link between two far-apart stations is real if the line's track runs
+      // between them (a long stretch without stops); if not, stations are missing
+      // from the data there and the line is split instead of drawn across
+      const alongTrack = (p, q) => {
+        const len = Math.hypot(q[0] - p[0], q[1] - p[1]), tol = Math.max(600, len * 0.2), n = Math.ceil(len / 300);
+        for (let k = 1; k < n; k++) if (toTrack([p[0] + (q[0] - p[0]) * k / n, p[1] + (q[1] - p[1]) * k / n]) > tol) return false;
+        return true;
+      };
       for (const part of parts.get(L.key)) {
         const xy = part.map(proj);
         for (let i = 1; i < xy.length; i++) {
@@ -186,7 +214,7 @@
       }
       const ids = [...on];
       if (ids.length < 2) continue;
-      for (const path of orderStops(ids, stations)) {
+      for (const path of orderStops(ids, stations, alongTrack)) {
         if (path.ring) rings++;
         out.push({ info: L, stops: path.stops, branch: path.branch });
       }
@@ -229,9 +257,10 @@
 
   // Order a line's stations: minimum spanning tree, longest path = the line,
   // what's left = branches (each as its own path from where it leaves). A link
-  // far longer than the line's usual links means stations are missing from the
-  // data there: the line is split at that gap instead of drawn across it.
-  function orderStops(ids, stations) {
+  // far longer than the line's usual links is kept only where the line's track
+  // runs between both stations; otherwise stations are missing from the data
+  // there, and the line is split at that gap instead of drawn across it.
+  function orderStops(ids, stations, alongTrack) {
     const n = ids.length, xy = ids.map(i => stations[i].xy);
     const d = (a, b) => Math.hypot(xy[a][0] - xy[b][0], xy[a][1] - xy[b][1]);
     // Prim's algorithm
@@ -249,7 +278,7 @@
     const med = lens[Math.floor(lens.length / 2)] || 0;
     const gap = Math.max(3000, med * 5);
     const adj = Array.from({ length: n }, () => []);
-    for (const [u, v, w] of tree) if (w <= gap) { adj[u].push(v); adj[v].push(u); }
+    for (const [u, v, w] of tree) if (w <= gap || alongTrack(xy[u], xy[v])) { adj[u].push(v); adj[v].push(u); }
 
     // farthest node (by distance along the tree) from a start, with the path to it
     const far = (start, blocked) => {
