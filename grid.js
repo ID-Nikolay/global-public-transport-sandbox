@@ -250,7 +250,10 @@
   }
   function afterChange() { save(); render(); }
   // Redraw without making an undo step (live preview while dragging or typing).
-  function preview() { saveSoon(); render(); }
+  // (quick: while dragging or typing, slower polishing such as tidying station
+  // names can be skipped; the next full render does it)
+  let quick = false;
+  function preview() { saveSoon(); quick = true; try { render(); } finally { quick = false; } }
   function updateHistoryButtons() {
     $('gUndo').disabled = !past.length;
     $('gRedo').disabled = !future.length;
@@ -393,6 +396,7 @@
     get doc() { return doc; },
     get view() { return view; },
     commit, undo, redo, snapshot, preview, fit,
+    get quick() { return quick; },
     onRender(fn) { renderers.push(fn); fn(world, doc, view); },
     addTool(t, first) { if (first) tools.unshift(t); else tools.push(t); },
     get tool() { return tool; },
