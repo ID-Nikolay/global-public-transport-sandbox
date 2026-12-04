@@ -19,6 +19,13 @@
   let past = [], future = [];    // undo / redo history (JSON snapshots)
   const renderers = [];
   const placeListeners = [];
+  let tool = 'select';           // 'select', 'station' or 'line'
+  let sel = null;                // { kind: 'station' | 'line', id } or null
+  const HELP = {
+    select: 'Click a station or line to edit it. Drag a station to move it. Drag empty space to move around.',
+    station: 'Click a grid point to place a station. Click a station to select it.',
+    line: 'Click stations (or empty grid points) one after another to draw a line. Click the last station again, or press Enter, to finish.'
+  };
   let active = false;            // is the grid view showing?
 
   // ---------- canvas ----------
@@ -131,7 +138,7 @@
     svg.setPointerCapture(e.pointerId);
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (pointers.size === 1) {
-      press = { x: e.clientX, y: e.clientY, moved: false, drag: null };
+      press = { x: e.clientX, y: e.clientY, moved: false, drag: null, target: e.target };
       const c = ctx(e);
       for (const t of tools) { const d = t.down && t.down(c); if (d) { press.drag = d; break; } }
       if (!press.drag) svg.classList.add('panning');
@@ -175,6 +182,8 @@
     pointers.delete(e.pointerId);
     if (press && p && e.type === 'pointerup') {
       const c = ctx(e);
+      // with pointer capture the release lands on the canvas itself, so use what was pressed
+      c.target = press.target;
       if (press.drag) { if (press.drag.up) press.drag.up(c, press.moved); }
       else if (!press.moved) { for (const t of tools) if (t.click && t.click(c)) break; }
     } else if (press && press.drag && press.drag.cancel) press.drag.cancel();
@@ -239,9 +248,16 @@
   $('gRedo').addEventListener('click', redo);
 
   function render() {
+    if (sel && !(sel.kind === 'station' ? doc.stations[sel.id] : (doc.lines || []).some(l => l.id === sel.id))) sel = null; // e.g. after undo
+    svg.dataset.tool = tool;
+    for (const b of document.querySelectorAll('#gTool .chip')) b.classList.toggle('on', b.dataset.t === tool);
+    $('gHelp').textContent = HELP[tool];
     for (const fn of renderers) fn(world, doc, view);
     updateHistoryButtons();
   }
+  function setTool(t) { if (HELP[t]) { tool = t; render(); } }
+  function select(kind, id) { sel = kind && id ? { kind, id } : null; render(); }
+  $('gTool').addEventListener('click', e => { const b = e.target.closest('.chip'); if (b) setTool(b.dataset.t); });
 
   // ---------- storage (one canvas per city) ----------
   const storeKey = () => 'gpts-grid:' + (place || 'view');
@@ -267,6 +283,7 @@
     past = []; future = [];
     $('gTitle').textContent = label || 'This area';
     if (active) { if (!view) view = centre(); applyView(); }
+    sel = null;
     for (const fn of placeListeners) fn();
     render();
   }
@@ -317,7 +334,11 @@
     get view() { return view; },
     commit, undo, redo, snapshot, preview,
     onRender(fn) { renderers.push(fn); fn(world, doc, view); },
-    addTool(t) { tools.push(t); },
+    addTool(t, first) { if (first) tools.unshift(t); else tools.push(t); },
+    get tool() { return tool; },
+    setTool,
+    get sel() { return sel; },
+    select,
     onPlace(fn) { placeListeners.push(fn); },
     get active() { return active; }
   };

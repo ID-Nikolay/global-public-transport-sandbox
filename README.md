@@ -24,14 +24,16 @@ A browser-based public transport sandbox built on real maps, covering the whole 
 - Undo/redo (Ctrl/⌘ + Z, Ctrl/⌘ + Shift + Z)
 - One canvas per city, saved in your browser
 - Stations: "Add stations" (shortcut `S`), then click a grid point to place a station. Click a station to rename it, make it an interchange or delete it (`Delete` key); drag it to move it. "Select and move" is shortcut `V`
-- Coming next: lines at 0/45/90°, labels, rivers and zones, export (see the GitHub Project)
+- Lines: "Draw lines" (shortcut `L`), then click stations (or empty grid points) one after another; click the last station again or press `Enter` to finish. Lines only run horizontally, vertically or at 45°; a stretch that needs a bend gets one, and clicking a stretch of the selected line flips the bend. Lines that share a stretch are drawn side by side. Each line has a name, label, colour and type, and can be reversed or deleted
+- Station names are placed automatically on a side without a line
+- Coming next: movable labels, rivers and zones, export (see the GitHub Project)
 
 **Next steps**
 1. Simulation: station catchment population, ridership estimates, construction costs, budget
 
 ## How it works
 
-There's no server and no build step. It's a static website (`index.html`, `style.css`, `app.js`, `editor.js`, `grid.js`, `grid-stations.js`, `network.js`, `cities.js`) hosted on GitHub Pages.
+There's no server and no build step. It's a static website (`index.html`, `style.css`, `app.js`, `editor.js`, `grid.js`, `grid-stations.js`, `grid-lines.js`, `network.js`, `cities.js`) hosted on GitHub Pages.
 
 - Networks come from OpenStreetMap route relations (`route=train|subway|light_rail|tram`) via the public Overpass API.
 - Starter cities are prepared in advance: the **Update network data** workflow (GitHub → Actions) downloads OpenStreetMap region files from Geofabrik, extracts the rail routes with osmium (`scripts/build-data.mjs`) every Monday, whenever `cities.js` changes, or when you start it by hand. It saves one file per city in `data/`, so those cities open instantly and don't depend on the busy public servers. If Geofabrik can't be reached, the script falls back to the same region file on download.openstreetmap.fr, and a city that still fails is retried once after 5 minutes. A city that fails anyway keeps its previous data file.

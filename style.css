@@ -110,7 +110,7 @@ body[data-view=grid] .gridonly{display:block}
 .g-bg{fill:light-dark(#fbfcfb,#0f1b18)}
 .g-minor{stroke:light-dark(#e6ece9,#1c2c27);stroke-width:1}
 .g-major{stroke:light-dark(#c9d5d0,#2c4039);stroke-width:1.2}
-.g-origin{stroke:var(--coral);stroke-width:2}
+.g-origin{stroke:var(--mute);stroke-width:1.5;opacity:.6}
 .g-cursor{fill:var(--green);fill-opacity:.25;stroke:var(--green);stroke-width:1.5;pointer-events:none}
 @media (prefers-color-scheme:dark){.g-cursor{fill:var(--lime);stroke:var(--lime)}}
 .gtitle{position:absolute;top:12px;left:14px;font:700 18px "Inter Tight",Inter,sans-serif;color:var(--ink);opacity:.75;pointer-events:none}
@@ -133,3 +133,13 @@ body[data-view=grid] .gridonly{display:block}
 .g-st-name{font:600 13px Inter,sans-serif;fill:var(--ink);paint-order:stroke;stroke:light-dark(#fbfcfb,#0f1b18);stroke-width:4px;stroke-linejoin:round;pointer-events:none}
 #gCard{margin-top:12px}
 #gCard + .gnote{margin-top:10px}
+/* grid designer: lines */
+#gsvg[data-tool=line]{cursor:crosshair}
+.g-ln{fill:none;stroke-linecap:round;stroke-linejoin:round;pointer-events:none}
+.g-ln.dim{opacity:.3}
+.g-ln-hit{fill:none;stroke:transparent;stroke-width:18;pointer-events:stroke;cursor:pointer}
+#gsvg[data-tool=line] .g-ln-hit,#gsvg[data-tool=station] .g-ln-hit{cursor:inherit}
+.g-ln-draft{fill:none;stroke-linecap:round;stroke-linejoin:round;opacity:.45;stroke-dasharray:2 14;pointer-events:none}
+#gridLines .ghost{margin-top:8px}
+#gLineCard{margin-top:12px}
+#gLineCard .gnote{margin:0 0 10px}
