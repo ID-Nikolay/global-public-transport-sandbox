@@ -55,45 +55,108 @@
         }
       }
     }
+    const labels = placeLabels(doc, used);
     let html = '';
     // the selected station is drawn last, so it's on top
     const ids = Object.keys(doc.stations).sort((a, b) => (a === sel) - (b === sel));
     for (const id of ids) {
       const s = doc.stations[id];
       const t = T[s.type] || T.single;
+      const lb = labels[id];
       html += `<g class="g-st${id === sel ? ' sel' : ''}" data-st="${esc(id)}" transform="translate(${s.gx * G} ${s.gy * G})">` +
         (id === sel ? `<circle class="g-st-ring" r="${t.r + 6}"/>` : '') +
         `<circle class="g-st-hit" r="${Math.max(t.r + 6, 14)}"/>` +
         `<circle class="g-st-dot" r="${t.r}" stroke-width="${t.w}"${t.id === 'single' && served[id] && served[id].length === 1 ? ` style="stroke:${esc(served[id][0])}"` : ''}/>` +
-        label(s.name, t.r, used[id]) + '</g>';
+        `<text class="g-st-name${id === sel ? ' sel' : ''}" data-lb="1" x="${lb.x}" y="${lb.y}" text-anchor="${lb.a}"${lb.rot ? ` transform="rotate(-45 ${lb.x} ${lb.y})"` : ''}>${esc(s.name)}</text></g>`;
     }
     layer.innerHTML = html;
     renderPanel(doc);
   });
 
-  // Station name on the first free side: right, above, below, left, then the corners.
-  // (Moving and rotating labels by hand comes with issue #9.)
+  // ---------- station names (labels) ----------
+  // Eight sides around a station. A label is either placed by hand
+  // (station.label = { side, rot }) or automatically ("auto", the default).
   const SIDES = [
-    ['1,0', r => ({ x: r + 7, y: 5, a: 'start' })],
-    ['0,-1', r => ({ x: 0, y: -(r + 8), a: 'middle' })],
-    ['0,1', r => ({ x: 0, y: r + 18, a: 'middle' })],
-    ['-1,0', r => ({ x: -(r + 7), y: 5, a: 'end' })],
-    ['1,-1', r => ({ x: r + 3, y: -(r + 3), a: 'start' })],
-    ['1,1', r => ({ x: r + 3, y: r + 13, a: 'start' })],
-    ['-1,-1', r => ({ x: -(r + 3), y: -(r + 3), a: 'end' })],
-    ['-1,1', r => ({ x: -(r + 3), y: r + 13, a: 'end' })]
+    { id: 'E', name: 'Right', v: [1, 0], at: r => ({ x: r + 7, y: 5, a: 'start' }) },
+    { id: 'N', name: 'Above', v: [0, -1], at: r => ({ x: 0, y: -(r + 8), a: 'middle' }) },
+    { id: 'S', name: 'Below', v: [0, 1], at: r => ({ x: 0, y: r + 18, a: 'middle' }) },
+    { id: 'W', name: 'Left', v: [-1, 0], at: r => ({ x: -(r + 7), y: 5, a: 'end' }) },
+    { id: 'NE', name: 'Above right', v: [1, -1], at: r => ({ x: r + 3, y: -(r + 3), a: 'start' }) },
+    { id: 'SE', name: 'Below right', v: [1, 1], at: r => ({ x: r + 3, y: r + 13, a: 'start' }) },
+    { id: 'NW', name: 'Above left', v: [-1, -1], at: r => ({ x: -(r + 3), y: -(r + 3), a: 'end' }) },
+    { id: 'SW', name: 'Below left', v: [-1, 1], at: r => ({ x: -(r + 3), y: r + 13, a: 'end' }) }
   ];
-  // A side is blocked by a line leaving in the same direction, or 45° next to it.
-  function label(name, r, dirs) {
-    const clash = k => {
-      const [sx, sy] = k.split(',').map(Number);
-      return (dirs || []).filter(([dx, dy]) => Math.abs(Math.atan2(dy, dx) - Math.atan2(sy, sx)) % (2 * Math.PI) < 0.8 ||
-        Math.abs(Math.abs(Math.atan2(dy, dx) - Math.atan2(sy, sx)) - 2 * Math.PI) < 0.8).length;
+  const SIDE = Object.fromEntries(SIDES.map(s => [s.id, s]));
+  const CHAR_W = 7.4, TEXT_H = 15; // rough size of 13 px semi-bold text
+
+  // Rough box of a label, in world px: [x1, y1, x2, y2].
+  function box(s, r, side, rot, name) {
+    const p = pos(side, r, rot), w = Math.max(1, name.length) * CHAR_W;
+    const ox = s.gx * G, oy = s.gy * G;
+    if (rot) {
+      // turned 45° upwards: the text runs diagonally from its anchor
+      const d = w * Math.SQRT1_2, sx = p.a === 'end' ? -1 : 1;
+      const x1 = ox + p.x, y1 = oy + p.y;
+      return [Math.min(x1, x1 + sx * d) - 6, Math.min(y1, y1 - sx * d) - 8, Math.max(x1, x1 + sx * d) + 6, Math.max(y1, y1 - sx * d) + 4];
+    }
+    const x1 = p.a === 'start' ? p.x : p.a === 'end' ? p.x - w : p.x - w / 2;
+    return [ox + x1, oy + p.y - 11, ox + x1 + w, oy + p.y + TEXT_H - 11];
+  }
+  // Where the text starts. A name turned 45° reads upwards to the right, so on the
+  // upper/right sides it starts at the station, on the lower/left sides it ends there.
+  function pos(side, r, rot) {
+    const p = side.at(r);
+    if (!rot) return p;
+    const lean = side.v[0] - side.v[1];
+    const a = lean > 0 || side.id === 'SE' ? 'start' : 'end';
+    const x = side.id === 'N' ? 2 : side.id === 'S' ? -2 : p.x;
+    return { x, y: side.id === 'S' ? r + 10 : p.y, a };
+  }
+  const overlap = (a, b) => Math.max(0, Math.min(a[2], b[2]) - Math.max(a[0], b[0])) * Math.max(0, Math.min(a[3], b[3]) - Math.max(a[1], b[1]));
+
+  // Hand-placed labels first, then each automatic label takes the side that
+  // collides least with its own lines, other lines, stations and labels.
+  function placeLabels(doc, used) {
+    const out = {}, placed = [];
+    const ids = Object.keys(doc.stations);
+    const R = id => (T[doc.stations[id].type] || T.single).r;
+    // points along every line, every 8 px
+    const pts = [];
+    for (const pl of (Grid.lineGeometry ? Grid.lineGeometry(doc) : [])) {
+      for (let i = 0; i < pl.length - 1; i++) {
+        const [x1, y1] = pl[i], [x2, y2] = pl[i + 1], n = Math.max(1, Math.ceil(Math.hypot(x2 - x1, y2 - y1) / 8));
+        for (let k = 0; k <= n; k++) pts.push([x1 + (x2 - x1) * k / n, y1 + (y2 - y1) * k / n]);
+      }
+    }
+    const dots = ids.map(id => { const s = doc.stations[id], r = R(id) + 2; return [s.gx * G - r, s.gy * G - r, s.gx * G + r, s.gy * G + r]; });
+    const set = (id, side, rot) => {
+      const s = doc.stations[id];
+      const p = pos(side, R(id), rot);
+      out[id] = { ...p, rot, side: side.id };
+      placed.push(box(s, R(id), side, rot, s.name));
     };
-    let side = SIDES[0], best = Infinity;
-    for (const sd of SIDES) { const c = clash(sd[0]); if (c < best) { best = c; side = sd; } if (!c) break; }
-    const p = side[1](r);
-    return `<text class="g-st-name" x="${p.x}" y="${p.y}" text-anchor="${p.a}">${esc(name)}</text>`;
+    const manual = id => { const l = doc.stations[id].label; return l && SIDE[l.side] ? l : null; };
+    for (const id of ids) { const m = manual(id); if (m) set(id, SIDE[m.side], !!m.rot); }
+    for (const id of ids) {
+      if (manual(id)) continue;
+      const s = doc.stations[id], r = R(id), rot = !!(s.label && s.label.rot);
+      let best = null, bestScore = Infinity;
+      for (const [i, side] of SIDES.entries()) {
+        const b = box(s, r, side, rot, s.name);
+        let score = i * 0.01; // small preference for the order above
+        // own lines leaving on this side (or 45° next to it)
+        for (const [dx, dy] of used[id] || []) {
+          const ang = Math.abs(Math.atan2(dy, dx) - Math.atan2(side.v[1], side.v[0]));
+          if (Math.min(ang, 2 * Math.PI - ang) < 0.8) score += 100;
+        }
+        for (const [x, y] of pts) if (x > b[0] && x < b[2] && y > b[1] && y < b[3]) score += 4;
+        for (const o of placed) score += overlap(b, o) / 20;
+        for (const o of dots) score += overlap(b, o) / 10;
+        if (score < bestScore) { bestScore = score; best = side; }
+      }
+      set(id, best, rot);
+    }
+    return out;
   }
 
   // ---------- side panel ----------
@@ -112,7 +175,10 @@
       <div class="grid">
         <label class="wide">Station name<input id="gName" type="text" maxlength="60" value="${esc(s.name)}"></label>
         <label class="wide">Type<select id="gType">${TYPES.map(t => `<option value="${t.id}"${t.id === (s.type || 'single') ? ' selected' : ''}>${t.label}</option>`).join('')}</select></label>
+        <label>Name position<select id="gSide"><option value="auto">Automatic</option>${SIDES.map(x => `<option value="${x.id}"${s.label && s.label.side === x.id ? ' selected' : ''}>${x.name}</option>`).join('')}</select></label>
+        <label>Name angle<select id="gRot"><option value="0">Level</option><option value="45"${s.label && s.label.rot ? ' selected' : ''}>Turned 45°</option></select></label>
       </div>
+      <p class="gnote">Tip: drag a station's name to put it on another side.</p>
       <p class="ustats">Grid ${s.gx}, ${s.gy}</p>
       <div class="btns"><button type="button" id="gDel" class="danger">Delete station</button></div>`;
 
@@ -132,9 +198,22 @@
       const d = clone(); d.stations[selId()].type = e.target.value; Grid.commit(d);
     });
     $('gDel').addEventListener('click', removeSelected);
+    $('gSide').addEventListener('change', e => setLabel(selId(), { side: e.target.value === 'auto' ? undefined : e.target.value }));
+    $('gRot').addEventListener('change', e => setLabel(selId(), { rot: e.target.value === '45' ? 1 : 0 }));
   }
 
   // ---------- actions ----------
+  // Change a station's label settings; a label that is automatic and level needs no settings.
+  function setLabel(id, change, d = clone()) {
+    const s = d.stations[id]; if (!s) return d;
+    const l = { ...(s.label || {}), ...change };
+    if (!l.side) delete l.side;
+    if (!l.rot) delete l.rot;
+    if (Object.keys(l).length) s.label = l; else delete s.label;
+    Grid.commit(d);
+    return d;
+  }
+
   const select = id => Grid.select(id ? 'station' : null, id);
 
   function addStation(gx, gy) {
@@ -167,6 +246,25 @@
       if (!g) return null;
       const id = g.dataset.st;
       const before = Grid.snapshot();
+      // dragging a name moves it to the side of the station the pointer is on
+      if (c.target.closest('[data-lb]')) {
+        if (selId() !== id) select(id);
+        return {
+          move(c2) {
+            const s = Grid.doc.stations[id], v = Grid.view; if (!s || !v) return;
+            const wx = (c2.sx - v.x) / v.k - s.gx * G, wy = (c2.sy - v.y) / v.k - s.gy * G;
+            if (Math.hypot(wx, wy) < 6) return;
+            const ang = Math.atan2(wy, wx);
+            let side = SIDES[0], best = Infinity;
+            for (const x of SIDES) { const a = Math.abs(ang - Math.atan2(x.v[1], x.v[0])); const dd = Math.min(a, 2 * Math.PI - a); if (dd < best) { best = dd; side = x; } }
+            if (s.label && s.label.side === side.id) return;
+            s.label = { ...(s.label || {}), side: side.id };
+            Grid.preview();
+          },
+          up() { Grid.commit(Grid.doc, before); },
+          cancel() { Grid.commit(Grid.doc, before); }
+        };
+      }
       if (selId() !== id) select(id);
       return {
         move(c2) {

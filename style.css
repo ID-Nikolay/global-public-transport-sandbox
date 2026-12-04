@@ -130,7 +130,10 @@ body[data-view=grid] .gridonly{display:block}
 .g-st-hit{fill:transparent}
 .g-st-dot{fill:#fff;stroke:light-dark(#14201d,#e8f0ec)}
 .g-st-ring{fill:none;stroke:var(--focus);stroke-width:2;stroke-dasharray:4 3}
-.g-st-name{font:600 13px Inter,sans-serif;fill:var(--ink);paint-order:stroke;stroke:light-dark(#fbfcfb,#0f1b18);stroke-width:4px;stroke-linejoin:round;pointer-events:none}
+.g-st-name{font:600 13px Inter,sans-serif;fill:var(--ink);paint-order:stroke;stroke:light-dark(#fbfcfb,#0f1b18);stroke-width:4px;stroke-linejoin:round;cursor:move}
+.g-st-name.sel{fill:var(--focus)}
+#gsvg[data-tool=line] .g-st-name,#gsvg[data-tool=station] .g-st-name{cursor:inherit}
+#gCard .gnote{margin:0 0 10px}
 #gCard{margin-top:12px}
 #gCard + .gnote{margin-top:10px}
 /* grid designer: lines */
