@@ -148,8 +148,8 @@
     map.addLayer({ id: 'st', type: 'circle', source: 'st', minzoom: 10.5,
       paint: { 'circle-color': ['case', planned, '#e9ecea', '#fff'], 'circle-stroke-color': ['get', 'color'], 'circle-stroke-opacity': ['case', planned, 0.75, 1],
         'circle-radius': ['interpolate', ['linear'], ['zoom'],
-          11, ['+', ['case', ['==', ['get', 'big'], 1], 3, 2], ['*', span, 3.8]],
-          16, ['+', ['case', ['==', ['get', 'big'], 1], 7, 5], ['*', span, 6.5]]],
+          11, ['+', ['case', ['==', ['get', 'big'], 1], 3, 2], ['*', ['min', span, 2], 1.5]],
+          16, ['+', ['case', ['==', ['get', 'big'], 1], 7, 5], ['*', ['min', span, 2], 4]]],
         'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 11, 1.2, 16, 2.5] } });
     map.addLayer({ id: 'st-label', type: 'symbol', source: 'st-lab', minzoom: 13,
       layout: { 'text-field': ['get', 'name'], 'text-font': ['Noto Sans Regular'], 'text-size': 12, 'text-offset': [0, 1.1], 'text-anchor': 'top', 'text-optional': true },
@@ -220,9 +220,8 @@
     map.setFilter('lines', ['all', modes, ['!', planned]]);
     map.setFilter('lines-plan', ['all', modes, planned]);
     map.setFilter('st', modes);
-    // a connector shows when both its ends do; a name when any of its station's lines does
-    map.setFilter('st-link', ['all', ['in', ['get', 'ma'], ['literal', [...state.on]]], ['in', ['get', 'mb'], ['literal', [...state.on]]]]);
-    map.setFilter('st-link-case', ['all', ['in', ['get', 'ma'], ['literal', [...state.on]]], ['in', ['get', 'mb'], ['literal', [...state.on]]]]);
+    // connectors are rebuilt for the line types shown; a name shows when any of its station's lines does
+    if (map.getSource('st-link')) map.getSource('st-link').setData(stationLinks());
     map.setFilter('st-label', ['any', ...[...state.on].map(m => ['in', m, ['get', 'modes']]), false]);
     map.setFilter('lines-hl', ['==', ['get', 'key'], state.sel || '']);
     map.setPaintProperty('lines', 'line-opacity', state.sel ? 0.2 : 0.95);
@@ -236,9 +235,9 @@
   // nearest to it, and the dots of one station are joined by a connector.
   const SNAP_M = { tram: 80, metro: 150, lightrail: 150, sbahn: 250, regional: 250 };
   function connectStations(d) {
-    const pts = [], links = [], labels = [];
+    const pts = [], labels = [];
     const feats = d.net.features;
-    if (!d.st.features.length) return { pts: d.st, links: { type: 'FeatureCollection', features: [] }, labels: d.st };
+    if (!d.st.features.length) return { pts: d.st, groups: [], labels: d.st };
     const lat0 = d.st.features[0].geometry.coordinates[1];
     const kx = Math.cos(lat0 * Math.PI / 180) * 111320, ky = 110540;
     // track pieces, indexed in ~300 m cells
@@ -285,6 +284,7 @@
     }
     const groups = new Map();
     list.forEach((f, i) => { const r = root(i); if (!groups.has(r)) groups.set(r, []); groups.get(r).push(f); });
+    const groups2 = []; // stations with more than one dot (joined by connectors, see stationLinks)
 
     for (const members of groups.values()) {
       const modesAll = new Set(members.flatMap(f => String(f.properties.modes).split(',')));
@@ -323,27 +323,39 @@
       for (const o of dots) {
         pts.push({ type: 'Feature', properties: { ...props, mode: o.mode, color: o.color, span: o.span }, geometry: { type: 'Point', coordinates: o.at } });
       }
-      // connector: from the dot farthest out, always on to the nearest dot left
-      if (dots.length > 1) {
-        const mx = dots.reduce((t, o) => t + o.at[0], 0) / dots.length, my = dots.reduce((t, o) => t + o.at[1], 0) / dots.length;
-        const left = dots.slice().sort((u, v) => Math.hypot(v.at[0] - mx, v.at[1] - my) - Math.hypot(u.at[0] - mx, u.at[1] - my));
-        let cur = left.shift();
-        while (left.length) {
-          left.sort((u, v) => Math.hypot(u.at[0] - cur.at[0], u.at[1] - cur.at[1]) - Math.hypot(v.at[0] - cur.at[0], v.at[1] - cur.at[1]));
-          const nxt = left.shift();
-          links.push({ type: 'Feature', properties: { ma: cur.mode, mb: nxt.mode, status: props.status }, geometry: { type: 'LineString', coordinates: [cur.at, nxt.at] } });
-          cur = nxt;
-        }
-      }
+      if (dots.length > 1) groups2.push({ dots, status: props.status });
       // the name goes below the station's lowest dot (names are written underneath), so it covers none of them
       const low = dots.reduce((m, o) => (o.at[1] < m.at[1] ? o : m), dots[0]);
       labels.push({ type: 'Feature', properties: props, geometry: { type: 'Point', coordinates: low.at } });
     }
     return {
       pts: { type: 'FeatureCollection', features: pts },
-      links: { type: 'FeatureCollection', features: links },
+      groups: groups2,
       labels: { type: 'FeatureCollection', features: labels }
     };
+  }
+
+  // Connectors join the dots of a station whose line types are switched on:
+  // the shortest links that join them all (so hiding e.g. regional trains
+  // never leaves a tram dot hanging on its own).
+  let stationGroups = [];
+  function stationLinks() {
+    const features = [];
+    for (const { dots, status } of stationGroups) {
+      const vis = dots.filter(o => state.on.has(o.mode));
+      if (vis.length < 2) continue;
+      const done = [vis[0]], left = vis.slice(1);
+      while (left.length) {
+        let best = null;
+        for (const a of done) for (const b of left) {
+          const dd = Math.hypot(a.at[0] - b.at[0], a.at[1] - b.at[1]);
+          if (!best || dd < best[0]) best = [dd, a, b];
+        }
+        features.push({ type: 'Feature', properties: { status }, geometry: { type: 'LineString', coordinates: [best[1].at, best[2].at] } });
+        done.push(best[2]); left.splice(left.indexOf(best[2]), 1);
+      }
+    }
+    return { type: 'FeatureCollection', features };
   }
 
   async function show(d) {
@@ -355,7 +367,8 @@
     map.getSource('net').setData(d.net);
     const c = connectStations(d);
     map.getSource('st').setData(c.pts);
-    map.getSource('st-link').setData(c.links);
+    stationGroups = c.groups;
+    map.getSource('st-link').setData(stationLinks());
     map.getSource('st-lab').setData(c.labels);
     renderModes(); renderList(); applyFilter();
   }
