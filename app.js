@@ -351,6 +351,9 @@
     if (l && editor()) { editor().extendLine(l); $('editor').scrollIntoView({ behavior: 'smooth', block: 'start' }); }
   });
 
+  // Used by the grid designer to build a starting map from the loaded network.
+  window.GPTSApp.network = () => ({ data: state.data, cityId: state.cityId, label: state.label });
+
   // ---------- start ----------
   renderCities(); renderModes();
   // editor.js loads after this file, so wait for it before reading the link

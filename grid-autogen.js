@@ -1,0 +1,366 @@
+// Global Public Transport Sandbox Editor — grid designer: auto-generate (issue #12).
+// Builds a starting grid map from the city's real network (the one loaded on
+// the real map): which stations each line serves, in which order, then a
+// schematic layout on the grid. The result is an ordinary grid map: every
+// station, line and name can be changed afterwards, and it can be undone.
+//
+// How it works, in short:
+// 1. For every line, find the stations that lie on its tracks.
+// 2. Put them in order: connect each line's stations by the shortest links
+//    (a minimum spanning tree), take the longest path as the line and every
+//    side branch as a branch line in the same colour. A line whose two ends
+//    are close together becomes a ring.
+// 3. Layout: squeeze the map towards the centre (the busy centre gets more room
+//    than the outskirts), then gently pull every link towards straight or 45°
+//    while keeping stations apart, and snap to free grid points.
+{
+  'use strict';
+
+  const Grid = window.GPTSGrid;
+  const App = window.GPTSApp;
+  const { MODES, M } = App;
+  const $ = id => document.getElementById(id);
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+  const DEFAULT_ON = new Set(['sbahn', 'metro', 'lightrail']);
+  const NEAR_M = 120;          // a station counts as on a line within this distance of its track
+  const MAX_STATIONS = 800;    // above this the grid map gets unwieldy
+  const chosen = new Set(DEFAULT_ON);
+
+  // ---------- panel ----------
+  function lineCounts(data, box) {
+    const n = {};
+    for (const l of data.lines) if (!l.status && inBox(l.bbox, box)) n[l.mode] = (n[l.mode] || 0) + 1;
+    return n;
+  }
+  function renderPanel() {
+    const { data, cityId, label } = App.network();
+    if (!data) {
+      $('gaModes').innerHTML = '';
+      $('gaBuild').disabled = true;
+      $('gaIntro').textContent = 'Open a city on the real map first; its network is used to build the grid map.';
+      return;
+    }
+    const box = cityBox(cityId, data);
+    const n = lineCounts(data, box);
+    $('gaIntro').textContent = `Build a grid map from ${label || 'this area'}’s real lines, then change it as you like.`;
+    $('gaModes').innerHTML = MODES.filter(m => m.id !== 'regional').map(m =>
+      `<label class="mode"><input type="checkbox" data-ga="${m.id}"${chosen.has(m.id) ? ' checked' : ''}${n[m.id] ? '' : ' disabled'}><span class="sw" style="background:${m.color}"></span>${esc(m.label)}<span class="n">${n[m.id] || 0}</span></label>`).join('');
+    $('gaBuild').disabled = false;
+  }
+  $('gaModes').addEventListener('change', e => {
+    const m = e.target.dataset.ga; if (!m) return;
+    if (e.target.checked) chosen.add(m); else chosen.delete(m);
+  });
+  Grid.onPlace(() => { $('gaNote').textContent = ''; setTimeout(renderPanel, 0); });
+  // the network loads after the city is picked: refresh when the panel is looked at
+  document.getElementById('viewSwitch').addEventListener('click', () => setTimeout(renderPanel, 0));
+  $('gridAuto').addEventListener('pointerenter', renderPanel);
+  setInterval(() => { if (Grid.active && $('gaBuild').disabled) renderPanel(); }, 1500);
+
+  $('gaBuild').addEventListener('click', () => {
+    const { data, cityId, label } = App.network();
+    if (!data) { renderPanel(); return; }
+    if (!chosen.size) { $('gaNote').textContent = 'Pick at least one type of line.'; return; }
+    $('gaNote').textContent = 'Building…';
+    $('gaBuild').disabled = true;
+    // let the "Building…" message show before the work starts
+    setTimeout(() => {
+      try {
+        const r = build(data, cityBox(cityId, data), chosen);
+        if (!r.doc) { $('gaNote').textContent = r.message; return; }
+        const keep = (Grid.doc.extras || []);
+        r.doc.extras = keep; // rivers and zones you drew stay
+        Grid.commit(r.doc);
+        Grid.select(null);
+        Grid.setTool('select');
+        Grid.fit();
+        $('gaNote').textContent = `Built ${label || 'the'} grid map: ${r.lines} lines, ${r.stations} stations.${r.note ? ' ' + r.note : ''} Undo (Ctrl/⌘ + Z) brings back what was there before.`;
+      } catch (e) {
+        $('gaNote').textContent = 'Something went wrong while building the map: ' + (e.message || e);
+      } finally { $('gaBuild').disabled = false; }
+    }, 30);
+  });
+
+  // ---------- geometry helpers ----------
+  const inBox = (b, box) => b[2] >= box[1] && b[0] <= box[3] && b[3] >= box[0] && b[1] <= box[2]; // line bbox [w,s,e,n] vs box [s,w,n,e]
+  function cityBox(cityId, data) {
+    const c = (window.CITIES || []).find(c => c.id === cityId);
+    if (c) return c.bbox;
+    // "current map view": the stations' extent
+    let s = 90, w = 180, n = -90, e = -180;
+    for (const f of data.st.features) { const [x, y] = f.geometry.coordinates; s = Math.min(s, y); n = Math.max(n, y); w = Math.min(w, x); e = Math.max(e, x); }
+    return [s, w, n, e];
+  }
+  function projector(box) {
+    const lat0 = (box[0] + box[2]) / 2, lon0 = (box[1] + box[3]) / 2, kx = Math.cos(lat0 * Math.PI / 180) * 111320, ky = 110540;
+    return ([lon, lat]) => [(lon - lon0) * kx, -(lat - lat0) * ky];
+  }
+  function distSeg(p, a, b) {
+    const dx = b[0] - a[0], dy = b[1] - a[1], l2 = dx * dx + dy * dy;
+    let t = l2 ? ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2 : 0;
+    t = Math.max(0, Math.min(1, t));
+    return Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy);
+  }
+  const DIRS = [0, 1, 2, 3, 4, 5, 6, 7].map(i => [Math.cos(i * Math.PI / 4), Math.sin(i * Math.PI / 4)]);
+
+  // ---------- 1 + 2: lines, their stations and the order ----------
+  function build(data, box, modes) {
+    const proj = projector(box);
+    const inside = ([lon, lat]) => lat >= box[0] && lat <= box[2] && lon >= box[1] && lon <= box[3];
+
+    // the stations (already one per name and place in the data)
+    const raw = [];
+    for (const f of data.st.features) {
+      const p = f.properties;
+      if (p.status || !inside(f.geometry.coordinates)) continue;
+      const ms = String(p.modes).split(',').filter(m => modes.has(m));
+      if (!ms.length) continue;
+      // "Stratford High Street Platform 1", "Dalston Kingsland (Platform 2)" -> the station's own name
+      const name = String(p.name).replace(/\s*[(,–-]?\s*\b(platforms?|gleis|quai|voie|bahnsteig)\s+[\w\s/&+]+\)?$/i, '').trim() || p.name;
+      raw.push({ name, modes: ms, xy: proj(f.geometry.coordinates) });
+    }
+    // One real place often has several names: "Wien Floridsdorf" (train) and
+    // "Floridsdorf" (metro). Merge stations that are very close, or close and
+    // with one name inside the other, and keep the shortest name.
+    const norm = n => n.toLowerCase().replace(/\b(wien|bahnhof|bf|station|gare de|gare d'|métro)\b/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+    const parent = raw.map((_, i) => i);
+    const root = i => { while (parent[i] !== i) i = parent[i] = parent[parent[i]]; return i; };
+    {
+      const C = 300, grid = new Map();
+      raw.forEach((s, i) => { const k = Math.floor(s.xy[0] / C) + ',' + Math.floor(s.xy[1] / C); if (!grid.has(k)) grid.set(k, []); grid.get(k).push(i); });
+      raw.forEach((s, i) => {
+        const gx = Math.floor(s.xy[0] / C), gy = Math.floor(s.xy[1] / C), ni = norm(s.name);
+        for (let x = gx - 1; x <= gx + 1; x++) for (let y = gy - 1; y <= gy + 1; y++) for (const j of grid.get(x + ',' + y) || []) {
+          if (j <= i) continue;
+          const d = Math.hypot(s.xy[0] - raw[j].xy[0], s.xy[1] - raw[j].xy[1]), nj = norm(raw[j].name);
+          const related = ni && nj && (ni === nj || ni.includes(nj) || nj.includes(ni));
+          if (d < 80 || (related && d < 300)) parent[root(i)] = root(j);
+        }
+      });
+    }
+    const groups = new Map();
+    raw.forEach((s, i) => { const r = root(i); if (!groups.has(r)) groups.set(r, []); groups.get(r).push(s); });
+    const stations = [...groups.values()].map(g => {
+      const xy = [g.reduce((t, s) => t + s.xy[0], 0) / g.length, g.reduce((t, s) => t + s.xy[1], 0) / g.length];
+      const name = g.map(s => s.name).sort((a, b) => a.length - b.length)[0];
+      return { name, modes: new Set(g.flatMap(s => s.modes)), xy, pts: g.map(s => s.xy) };
+    });
+    // index the station points in 250 m cells for quick lookups
+    const CELL = 250, cells = new Map();
+    const ck = (x, y) => Math.floor(x / CELL) + ',' + Math.floor(y / CELL);
+    stations.forEach((s, i) => { for (const q of s.pts) { const k = ck(...q); if (!cells.has(k)) cells.set(k, new Set()); cells.get(k).add(i); } });
+    const nearby = (a, b) => {
+      const x1 = Math.floor((Math.min(a[0], b[0]) - NEAR_M) / CELL), x2 = Math.floor((Math.max(a[0], b[0]) + NEAR_M) / CELL);
+      const y1 = Math.floor((Math.min(a[1], b[1]) - NEAR_M) / CELL), y2 = Math.floor((Math.max(a[1], b[1]) + NEAR_M) / CELL);
+      const out = new Set();
+      for (let x = x1; x <= x2; x++) for (let y = y1; y <= y2; y++) { const c = cells.get(x + ',' + y); if (c) for (const i of c) out.add(i); }
+      return out;
+    };
+
+    // track pieces per line (a line can be split over several features)
+    const parts = new Map();
+    for (const f of data.net.features) {
+      const p = f.properties;
+      if (!modes.has(p.mode) || p.status) continue;
+      if (!parts.has(p.key)) parts.set(p.key, []);
+      parts.get(p.key).push(...f.geometry.coordinates);
+    }
+
+    const out = [];   // { info, stops: [station index] } — one per line or branch
+    let rings = 0;
+    for (const L of data.lines) {
+      if (!modes.has(L.mode) || L.status || !parts.has(L.key) || !inBox(L.bbox, box)) continue;
+      // stations on this line's track
+      const on = new Set();
+      for (const part of parts.get(L.key)) {
+        const xy = part.map(proj);
+        for (let i = 1; i < xy.length; i++) {
+          for (const si of nearby(xy[i - 1], xy[i])) {
+            if (on.has(si) || !stations[si].modes.has(L.mode)) continue;
+            if (stations[si].pts.some(q => distSeg(q, xy[i - 1], xy[i]) < NEAR_M)) on.add(si);
+          }
+        }
+      }
+      const ids = [...on];
+      if (ids.length < 2) continue;
+      for (const path of orderStops(ids, stations)) {
+        if (path.ring) rings++;
+        out.push({ info: L, stops: path.stops, branch: path.branch });
+      }
+    }
+    if (!out.length) return { message: 'No lines of the chosen types were found in this city’s network.' };
+    const used = new Set(out.flatMap(o => o.stops));
+    if (used.size > MAX_STATIONS) {
+      // suggest leaving out the type of line with the most stations
+      const per = {};
+      for (const o of out) for (const i of o.stops) (per[o.info.mode] = per[o.info.mode] || new Set()).add(i);
+      const big = Object.entries(per).sort((a, b) => b[1].size - a[1].size)[0];
+      return { message: `That would be ${used.size} stations, too many for one grid map (up to ${MAX_STATIONS}). Leave out “${M[big[0]].label}” (${big[1].size} stations) and try again.` };
+    }
+
+    // ---------- 3: layout ----------
+    const pos = layout([...used], out, stations);
+
+    // ---------- the grid map ----------
+    const doc = { stations: {}, lines: [], extras: [], next: 1 };
+    const sid = new Map();
+    const served = new Map();
+    for (const o of out) for (const i of new Set(o.stops)) served.set(i, (served.get(i) || 0) + 1);
+    for (const i of used) {
+      const id = 's' + (doc.next++).toString(36);
+      sid.set(i, id);
+      doc.stations[id] = { gx: pos.get(i)[0], gy: pos.get(i)[1], name: stations[i].name, type: served.get(i) > 1 ? 'interchange' : 'single' };
+    }
+    for (const o of out) {
+      const L = o.info;
+      doc.lines.push({
+        id: 'l' + (doc.next++).toString(36),
+        name: (L.ref && L.name && !L.name.startsWith(L.ref) ? L.ref + ' ' + L.name : L.name || L.ref || 'Line') + (o.branch ? ' (branch)' : ''),
+        ref: (L.ref || '').slice(0, 6),
+        mode: L.mode, color: L.color || M[L.mode].color,
+        stops: o.stops.map(i => sid.get(i)), bends: {}
+      });
+    }
+    return { doc, lines: new Set(out.map(o => o.info.key)).size, stations: used.size, note: rings ? `${rings} ring line${rings > 1 ? 's' : ''} closed.` : '' };
+  }
+
+  // Order a line's stations: minimum spanning tree, longest path = the line,
+  // what's left = branches (each as its own path from where it leaves).
+  function orderStops(ids, stations) {
+    const n = ids.length, xy = ids.map(i => stations[i].xy);
+    const d = (a, b) => Math.hypot(xy[a][0] - xy[b][0], xy[a][1] - xy[b][1]);
+    // Prim's algorithm
+    const inTree = new Array(n).fill(false), best = new Array(n).fill(Infinity), from = new Array(n).fill(-1);
+    const adj = Array.from({ length: n }, () => []);
+    best[0] = 0;
+    for (let k = 0; k < n; k++) {
+      let u = -1;
+      for (let i = 0; i < n; i++) if (!inTree[i] && (u < 0 || best[i] < best[u])) u = i;
+      inTree[u] = true;
+      if (from[u] >= 0) { adj[u].push(from[u]); adj[from[u]].push(u); }
+      for (let v = 0; v < n; v++) if (!inTree[v]) { const w = d(u, v); if (w < best[v]) { best[v] = w; from[v] = u; } }
+    }
+    // farthest node (by distance along the tree) from a start, with the path to it
+    const far = (start, blocked) => {
+      const dist = new Map([[start, 0]]), prev = new Map(), stack = [start];
+      while (stack.length) {
+        const u = stack.pop();
+        for (const v of adj[u]) if (!dist.has(v) && !blocked.has(v)) { dist.set(v, dist.get(u) + d(u, v)); prev.set(v, u); stack.push(v); }
+      }
+      let end = start; for (const [v, w] of dist) if (w > dist.get(end)) end = v;
+      const path = [end]; while (path[path.length - 1] !== start) path.push(prev.get(path[path.length - 1]));
+      return path.reverse();
+    };
+    const taken = new Set();
+    const first = far(0, taken);
+    const main = far(first[first.length - 1], taken);
+    main.forEach(i => taken.add(i));
+    const paths = [];
+    // a ring: the two ends lie close together compared with the line's length
+    const len = main.slice(1).reduce((s, v, i) => s + d(main[i], v), 0);
+    const ring = main.length > 6 && d(main[0], main[main.length - 1]) < Math.max(2500, len * 0.08);
+    paths.push({ stops: (ring ? [...main, main[0]] : main).map(i => ids[i]), ring });
+    // branches: from every station on a path, walk into the untaken part of the tree
+    const queue = [...main];
+    while (queue.length) {
+      const u = queue.shift();
+      for (const v of adj[u]) {
+        if (taken.has(v)) continue;
+        const b = far(v, taken);
+        b.forEach(i => taken.add(i));
+        queue.push(...b);
+        if (b.length >= 1) paths.push({ stops: [u, ...b].map(i => ids[i]), branch: true });
+      }
+    }
+    return paths;
+  }
+
+  // ---------- 3: schematic layout ----------
+  function layout(ids, out, stations) {
+    const P = new Map(ids.map(i => [i, stations[i].xy.slice()]));
+    // squeeze towards the centre: distances grow more slowly further out
+    let cx = 0, cy = 0;
+    for (const [x, y] of P.values()) { cx += x; cy += y; }
+    cx /= P.size; cy /= P.size;
+    let R = 1;
+    for (const [x, y] of P.values()) R = Math.max(R, Math.hypot(x - cx, y - cy));
+    for (const p of P.values()) {
+      const dx = p[0] - cx, dy = p[1] - cy, r = Math.hypot(dx, dy);
+      if (!r) continue;
+      const k = R * Math.pow(r / R, 0.55) / r;
+      p[0] = dx * k; p[1] = dy * k;
+    }
+    // links between neighbouring stops
+    const edges = new Map();
+    for (const o of out) for (let i = 1; i < o.stops.length; i++) {
+      const a = o.stops[i - 1], b = o.stops[i];
+      if (a !== b) edges.set(a < b ? a + ',' + b : b + ',' + a, [a, b]);
+    }
+    const E = [...edges.values()];
+    // scale so a typical link is about 2.5 grid cells long (room for names)
+    const lens = E.map(([a, b]) => Math.hypot(P.get(a)[0] - P.get(b)[0], P.get(a)[1] - P.get(b)[1])).filter(x => x > 0).sort((x, y) => x - y);
+    const med = lens[Math.floor(lens.length / 2)] || 1;
+    for (const p of P.values()) { p[0] *= 2.5 / med; p[1] *= 2.5 / med; }
+
+    // pull links towards straight / 45° and keep stations at least ~1 cell apart
+    const MIN_D = 1.4;
+    for (let it = 0; it < 120; it++) {
+      const k = 0.25 * (1 - it / 140);
+      for (const [a, b] of E) {
+        const pa = P.get(a), pb = P.get(b);
+        const vx = pb[0] - pa[0], vy = pb[1] - pa[1], L = Math.max(Math.hypot(vx, vy), 1.2);
+        let best = DIRS[0], bd = -Infinity;
+        for (const dir of DIRS) { const dot = (vx * dir[0] + vy * dir[1]); if (dot > bd) { bd = dot; best = dir; } }
+        const tx = pa[0] + best[0] * L - pb[0], ty = pa[1] + best[1] * L - pb[1];
+        pb[0] += tx * k / 2; pb[1] += ty * k / 2;
+        pa[0] -= tx * k / 2; pa[1] -= ty * k / 2;
+      }
+      // spacing (only nearby pairs, via a 2-cell index)
+      const idx = new Map();
+      for (const [i, p] of P) { const key = Math.floor(p[0] / 2) + ',' + Math.floor(p[1] / 2); if (!idx.has(key)) idx.set(key, []); idx.get(key).push(i); }
+      for (const [i, p] of P) {
+        const gx = Math.floor(p[0] / 2), gy = Math.floor(p[1] / 2);
+        for (let x = gx - 1; x <= gx + 1; x++) for (let y = gy - 1; y <= gy + 1; y++) {
+          for (const j of idx.get(x + ',' + y) || []) {
+            if (j <= i) continue;
+            const q = P.get(j), dx = q[0] - p[0], dy = q[1] - p[1], dd = Math.hypot(dx, dy);
+            if (dd >= MIN_D) continue;
+            const push = (MIN_D - dd) / 2, ux = dd ? dx / dd : 1, uy = dd ? dy / dd : 0;
+            p[0] -= ux * push; p[1] -= uy * push; q[0] += ux * push; q[1] += uy * push;
+          }
+        }
+      }
+    }
+
+    // snap to grid points; busiest stations first, others take the nearest free point
+    const degree = new Map();
+    for (const [a, b] of E) { degree.set(a, (degree.get(a) || 0) + 1); degree.set(b, (degree.get(b) || 0) + 1); }
+    const order = [...P.keys()].sort((a, b) => (degree.get(b) || 0) - (degree.get(a) || 0));
+    const taken = new Set(), res = new Map();
+    for (const i of order) {
+      const [x, y] = P.get(i);
+      let bx = Math.round(x), by = Math.round(y);
+      if (taken.has(bx + ',' + by)) {
+        let found = false;
+        for (let r = 1; r < 50 && !found; r++) {
+          let bestD = Infinity, cand = null;
+          for (let dx = -r; dx <= r; dx++) for (let dy = -r; dy <= r; dy++) {
+            if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+            const px = Math.round(x) + dx, py = Math.round(y) + dy;
+            if (taken.has(px + ',' + py)) continue;
+            const dd = Math.hypot(px - x, py - y);
+            if (dd < bestD) { bestD = dd; cand = [px, py]; }
+          }
+          if (cand) { [bx, by] = cand; found = true; }
+        }
+      }
+      taken.add(bx + ',' + by);
+      res.set(i, [bx, by]);
+    }
+    return res;
+  }
+
+  // for testing
+  Grid.autoBuild = (modes) => build(App.network().data, cityBox(App.network().cityId, App.network().data), new Set(modes));
+}

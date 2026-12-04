@@ -392,7 +392,7 @@
     snap, toScreen,
     get doc() { return doc; },
     get view() { return view; },
-    commit, undo, redo, snapshot, preview,
+    commit, undo, redo, snapshot, preview, fit,
     onRender(fn) { renderers.push(fn); fn(world, doc, view); },
     addTool(t, first) { if (first) tools.unshift(t); else tools.push(t); },
     get tool() { return tool; },

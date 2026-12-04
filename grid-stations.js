@@ -120,20 +120,42 @@
     const out = {}, placed = [];
     const ids = Object.keys(doc.stations);
     const R = id => (T[doc.stations[id].type] || T.single).r;
-    // points along every line, every 8 px
-    const pts = [];
+    // points along every line, every 8 px, indexed in 64 px cells
+    const PC = 64, pts = new Map();
+    const pkey = (x, y) => Math.floor(x / PC) + ',' + Math.floor(y / PC);
     for (const pl of (Grid.lineGeometry ? Grid.lineGeometry(doc) : [])) {
       for (let i = 0; i < pl.length - 1; i++) {
         const [x1, y1] = pl[i], [x2, y2] = pl[i + 1], n = Math.max(1, Math.ceil(Math.hypot(x2 - x1, y2 - y1) / 8));
-        for (let k = 0; k <= n; k++) pts.push([x1 + (x2 - x1) * k / n, y1 + (y2 - y1) * k / n]);
+        for (let k = 0; k <= n; k++) {
+          const x = x1 + (x2 - x1) * k / n, y = y1 + (y2 - y1) * k / n, key = pkey(x, y);
+          if (!pts.has(key)) pts.set(key, []);
+          pts.get(key).push(x, y);
+        }
       }
     }
-    const dots = ids.map(id => { const s = doc.stations[id], r = R(id) + 2; return [s.gx * G - r, s.gy * G - r, s.gx * G + r, s.gy * G + r]; });
+    // boxes of stations and placed labels, indexed the same way
+    const boxes = new Map();
+    const addBox = (b, w) => {
+      for (let x = Math.floor(b[0] / PC); x <= Math.floor(b[2] / PC); x++) for (let y = Math.floor(b[1] / PC); y <= Math.floor(b[3] / PC); y++) {
+        const key = x + ',' + y; if (!boxes.has(key)) boxes.set(key, []); boxes.get(key).push([b, w]);
+      }
+    };
+    for (const id of ids) { const s = doc.stations[id], r = R(id) + 2; addBox([s.gx * G - r, s.gy * G - r, s.gx * G + r, s.gy * G + r], 10); }
+    const cost = b => {
+      let c = 0;
+      const seen = new Set();
+      for (let x = Math.floor(b[0] / PC); x <= Math.floor(b[2] / PC); x++) for (let y = Math.floor(b[1] / PC); y <= Math.floor(b[3] / PC); y++) {
+        const key = x + ',' + y, p = pts.get(key);
+        if (p) for (let i = 0; i < p.length; i += 2) if (p[i] > b[0] && p[i] < b[2] && p[i + 1] > b[1] && p[i + 1] < b[3]) c += 4;
+        for (const o of boxes.get(key) || []) { if (seen.has(o)) continue; seen.add(o); c += overlap(b, o[0]) / o[1]; }
+      }
+      return c;
+    };
     const set = (id, side, rot) => {
       const s = doc.stations[id];
       const p = pos(side, R(id), rot);
       out[id] = { ...p, rot, side: side.id };
-      placed.push(box(s, R(id), side, rot, s.name));
+      addBox(box(s, R(id), side, rot, s.name), 20);
     };
     const manual = id => { const l = doc.stations[id].label; return l && SIDE[l.side] ? l : null; };
     for (const id of ids) { const m = manual(id); if (m) set(id, SIDE[m.side], !!m.rot); }
@@ -149,9 +171,7 @@
           const ang = Math.abs(Math.atan2(dy, dx) - Math.atan2(side.v[1], side.v[0]));
           if (Math.min(ang, 2 * Math.PI - ang) < 0.8) score += 100;
         }
-        for (const [x, y] of pts) if (x > b[0] && x < b[2] && y > b[1] && y < b[3]) score += 4;
-        for (const o of placed) score += overlap(b, o) / 20;
-        for (const o of dots) score += overlap(b, o) / 10;
+        score += cost(b);
         if (score < bestScore) { bestScore = score; best = side; }
       }
       set(id, best, rot);

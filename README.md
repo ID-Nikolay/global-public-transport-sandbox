@@ -28,14 +28,14 @@ A browser-based public transport sandbox built on real maps, covering the whole 
 - Station names are placed automatically where they don't overlap lines, stations or other names. Drag a name to put it on another side, or pick its position (8 sides or "Automatic") and angle (level or turned 45°) on the station card
 - Save and share: your grid map is saved in your browser automatically (one per city). "Share link" puts the whole map into a link; whoever opens it sees a copy and can save it as their own. "Download PNG" and "Download SVG" save a clean picture of the map with its title, cropped to the drawing
 - Rivers and fare zones: "Draw rivers" (`R`) and "Draw zones" (`Z`), then click grid points; they follow the grid (straight or 45°) and sit underneath lines and stations. Rivers have a name and a width, zones a name and a colour; drag the round handles of a selected river or zone to reshape it
-- Coming next: a starting map built from each city's real network (see the GitHub Project)
+- Start from the real network: pick the types of line (S-Bahn, metro, light rail, tram) and "Build grid map" turns the city's real network into a grid map in about a second, which you can then change like any other. It finds the stations on each line's tracks, puts them in order (branches become their own lines in the same colour, rings are closed), merges stations that are one place under two names, gives the busy centre more room than the outskirts, and pulls the lines towards straight and 45°. Rivers and zones you drew stay; undo brings back the previous map
 
 **Next steps**
 1. Simulation: station catchment population, ridership estimates, construction costs, budget
 
 ## How it works
 
-There's no server and no build step. It's a static website (`index.html`, `style.css`, `app.js`, `editor.js`, `grid.js`, `grid-stations.js`, `grid-lines.js`, `grid-extras.js`, `grid-export.js`, `network.js`, `cities.js`) hosted on GitHub Pages.
+There's no server and no build step. It's a static website (`index.html`, `style.css`, `app.js`, `editor.js`, `grid.js`, `grid-stations.js`, `grid-lines.js`, `grid-extras.js`, `grid-autogen.js`, `grid-export.js`, `network.js`, `cities.js`) hosted on GitHub Pages.
 
 - Networks come from OpenStreetMap route relations (`route=train|subway|light_rail|tram`) via the public Overpass API.
 - Starter cities are prepared in advance: the **Update network data** workflow (GitHub → Actions) downloads OpenStreetMap region files from Geofabrik, extracts the rail routes with osmium (`scripts/build-data.mjs`) every Monday, whenever `cities.js` changes, or when you start it by hand. It saves one file per city in `data/`, so those cities open instantly and don't depend on the busy public servers. If Geofabrik can't be reached, the script falls back to the same region file on download.openstreetmap.fr, and a city that still fails is retried once after 5 minutes. A city that fails anyway keeps its previous data file.

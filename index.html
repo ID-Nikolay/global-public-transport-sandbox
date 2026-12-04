@@ -57,6 +57,14 @@
     <p id="gCount" class="gnote"></p>
   </section>
 
+  <section class="gridonly" id="gridAuto">
+    <h2>Start from the real network</h2>
+    <p class="gnote" id="gaIntro">Build a grid map from this city’s real lines, then change it as you like.</p>
+    <div id="gaModes"></div>
+    <button id="gaBuild" class="ghost" type="button">Build grid map</button>
+    <p class="gnote" id="gaNote" role="status" aria-live="polite"></p>
+  </section>
+
   <section class="gridonly" id="gridLines">
     <h2>Lines on this grid</h2>
     <div id="gLines"></div>
@@ -136,6 +144,7 @@
 <script src="grid-stations.js"></script>
 <script src="grid-lines.js"></script>
 <script src="grid-extras.js"></script>
+<script src="grid-autogen.js"></script>
 <script src="grid-export.js"></script>
 </body>
 </html>

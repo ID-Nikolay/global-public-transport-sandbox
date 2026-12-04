@@ -162,3 +162,6 @@ body[data-view=grid] .gridonly{display:block}
 .g-vx{fill:#fff;stroke:var(--focus);stroke-width:2;cursor:move}
 #gExCard{margin-top:12px}
 #gExCard .gnote{margin:0 0 10px}
+#gridAuto .ghost{margin-top:8px}
+#gridAuto .gnote:last-child:empty{display:none}
+#gaIntro{margin:0 0 8px}
