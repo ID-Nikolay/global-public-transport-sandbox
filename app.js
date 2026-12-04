@@ -123,6 +123,7 @@
     map.addSource('net', { type: 'geojson', data: empty });
     map.addSource('st', { type: 'geojson', data: empty });
     map.addSource('st-link', { type: 'geojson', data: empty });
+    map.addSource('st-area', { type: 'geojson', data: empty });
     map.addSource('st-lab', { type: 'geojson', data: empty });
     const sortKey = ['match', ['get', 'mode'], ...MODES.flatMap(m => [m.id, m.sort]), 0];
     // Planned and under-construction lines: striped (dashed).
@@ -141,6 +142,8 @@
     map.addLayer({ id: 'st-shape-case', type: 'line', source: 'st-link', minzoom: 10.5,
       layout: { 'line-cap': 'round', 'line-join': 'round' },
       paint: { 'line-color': '#14201d', 'line-opacity': ['case', planned, 0.55, 1], 'line-offset': offset, 'line-width': R(6.4, 15, 8.4, 19) } });
+    map.addLayer({ id: 'st-area', type: 'fill', source: 'st-area', minzoom: 10.5,
+      paint: { 'fill-color': ['case', planned, '#e9ecea', '#fff'] } });
     map.addLayer({ id: 'st-shape', type: 'line', source: 'st-link', minzoom: 10.5,
       layout: { 'line-cap': 'round', 'line-join': 'round' },
       paint: { 'line-color': ['case', planned, '#e9ecea', '#fff'], 'line-offset': offset, 'line-width': R(4, 10, 6, 14) } });
@@ -153,7 +156,7 @@
       layout: { 'text-field': ['get', 'name'], 'text-font': ['Noto Sans Regular'], 'text-size': 12, 'text-offset': [0, 1.1], 'text-anchor': 'top', 'text-optional': true },
       paint: { 'text-color': '#14201d', 'text-halo-color': '#fff', 'text-halo-width': 1.5 } });
 
-    for (const id of ['lines', 'lines-plan', 'lines-hl', 'st', 'st-shape']) {
+    for (const id of ['lines', 'lines-plan', 'lines-hl', 'st', 'st-shape', 'st-area']) {
       map.on('mouseenter', id, () => { if (!(editor() && editor().drawing)) map.getCanvas().style.cursor = 'pointer'; });
       map.on('mouseleave', id, () => { if (!(editor() && editor().drawing)) map.getCanvas().style.cursor = ''; });
     }
@@ -161,7 +164,7 @@
       if (editor() && editor().onMapClick(e)) return;
       const pad = 6;
       const box = [[e.point.x - pad, e.point.y - pad], [e.point.x + pad, e.point.y + pad]];
-      const st = map.queryRenderedFeatures(box, { layers: ['st', 'st-shape'] })[0];
+      const st = map.queryRenderedFeatures(box, { layers: ['st', 'st-shape', 'st-area'] })[0];
       let html = '';
       if (st) {
         const p = st.properties;
@@ -219,7 +222,7 @@
     map.setFilter('lines-plan', ['all', modes, planned]);
     map.setFilter('st', ['all', modes, ['!=', ['coalesce', ['get', 'g'], 0], 1]]);
     // connectors are rebuilt for the line types shown; a name shows when any of its station's lines does
-    if (map.getSource('st-link')) map.getSource('st-link').setData(stationShapes());
+    if (map.getSource('st-link')) { const sh = stationShapes(); map.getSource('st-link').setData(sh.lines); map.getSource('st-area').setData(sh.areas); }
     map.setFilter('st-label', ['any', ...[...state.on].map(m => ['in', m, ['get', 'modes']]), false]);
     map.setFilter('lines-hl', ['==', ['get', 'key'], state.sel || '']);
     map.setPaintProperty('lines', 'line-opacity', state.sel ? 0.2 : 0.95);
@@ -346,7 +349,7 @@
   // links joining the station's dots. Only line types switched on count.
   let stationGroups = [];
   function stationShapes() {
-    const features = [];
+    const features = [], areas = [];
     for (const { dots, props } of stationGroups) {
       const vis = dots.filter(o => state.on.has(o.mode));
       if (!vis.length) continue;
@@ -357,19 +360,31 @@
           features.push({ type: 'Feature', properties: { ...p, off }, geometry: { type: 'LineString', coordinates: [o.at, [o.at[0] + o.step[0], o.at[1] + o.step[1]]] } });
         }
       }
-      // join the dots: the shortest links that connect them all
-      const done = [vis[0]], left = vis.slice(1);
-      while (left.length) {
-        let best = null;
-        for (const u of done) for (const w of left) {
-          const dd = Math.hypot(u.at[0] - w.at[0], u.at[1] - w.at[1]);
-          if (!best || dd < best[0]) best = [dd, u, w];
+      // join the dots: two make a capsule; three or more a rounded area around
+      // all of them (its outline is drawn as a wide line, which rounds it off)
+      if (vis.length === 2) {
+        features.push({ type: 'Feature', properties: { ...p, off: 0 }, geometry: { type: 'LineString', coordinates: [vis[0].at, vis[1].at] } });
+      } else if (vis.length > 2) {
+        const hull = convexHull(vis.map(o => o.at));
+        if (hull.length > 2) {
+          areas.push({ type: 'Feature', properties: p, geometry: { type: 'Polygon', coordinates: [[...hull, hull[0]]] } });
+          features.push({ type: 'Feature', properties: { ...p, off: 0 }, geometry: { type: 'LineString', coordinates: [...hull, hull[0]] } });
+        } else {
+          features.push({ type: 'Feature', properties: { ...p, off: 0 }, geometry: { type: 'LineString', coordinates: hull } });
         }
-        features.push({ type: 'Feature', properties: { ...p, off: 0 }, geometry: { type: 'LineString', coordinates: [best[1].at, best[2].at] } });
-        done.push(best[2]); left.splice(left.indexOf(best[2]), 1);
       }
     }
-    return { type: 'FeatureCollection', features };
+    return { lines: { type: 'FeatureCollection', features }, areas: { type: 'FeatureCollection', features: areas } };
+  }
+  // smallest convex outline around some points (monotone chain)
+  function convexHull(points) {
+    const ps = points.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    if (ps.length < 3) return ps;
+    const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+    const lower = [], upper = [];
+    for (const p of ps) { while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], p) <= 0) lower.pop(); lower.push(p); }
+    for (const p of ps.slice().reverse()) { while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], p) <= 0) upper.pop(); upper.push(p); }
+    return lower.slice(0, -1).concat(upper.slice(0, -1));
   }
 
   async function show(d) {
@@ -382,7 +397,7 @@
     const c = connectStations(d);
     map.getSource('st').setData(c.pts);
     stationGroups = c.groups;
-    map.getSource('st-link').setData(stationShapes());
+    { const sh = stationShapes(); map.getSource('st-link').setData(sh.lines); map.getSource('st-area').setData(sh.areas); }
     map.getSource('st-lab').setData(c.labels);
     renderModes(); renderList(); applyFilter();
   }

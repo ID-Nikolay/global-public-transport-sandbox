@@ -169,10 +169,10 @@
     const p = e.point, box = [[p.x - SNAP_PX, p.y - SNAP_PX], [p.x + SNAP_PX, p.y + SNAP_PX]];
     const u = map.queryRenderedFeatures(box, { layers: ['u-st'] })[0];
     if (u) return { id: u.properties.id };
-    const s = map.getLayer('st') ? map.queryRenderedFeatures(box, { layers: ['st', 'st-shape'].filter(l => map.getLayer(l)) })[0] : null;
+    const s = map.getLayer('st') ? map.queryRenderedFeatures(box, { layers: ['st', 'st-shape', 'st-area'].filter(l => map.getLayer(l)) })[0] : null;
     if (s) {
       // a dot, or a piece of an interchange's shape (take its first point)
-      const pt = s.geometry.type === 'Point' ? s.geometry.coordinates : s.geometry.coordinates[0];
+      const pt = s.geometry.type === 'Point' ? s.geometry.coordinates : s.geometry.type === 'Polygon' ? s.geometry.coordinates[0][0] : s.geometry.coordinates[0];
       const [lon, lat] = pt.map(v => +v.toFixed(5));
       const hit = Object.entries(plan.stations).find(([, x]) => x.ex && x.name === s.properties.name && Math.abs(x.lon - lon) < 2e-4 && Math.abs(x.lat - lat) < 2e-4);
       return hit ? { id: hit[0] } : { add: { name: s.properties.name, lon, lat, ex: 1 } };
