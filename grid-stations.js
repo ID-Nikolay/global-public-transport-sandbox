@@ -66,7 +66,8 @@
       const lb = labels[id];
       html += `<g class="g-st${id === sel ? ' sel' : ''}" data-st="${esc(id)}" transform="translate(${s.gx * G} ${s.gy * G})">` +
         drawShape(shapes.get(id), t, id === sel, t.id === 'single' && served[id] && served[id].length === 1 ? served[id][0] : null) +
-        `<text class="g-st-name${id === sel ? ' sel' : ''}" data-lb="1" x="${lb.x}" y="${lb.y}" text-anchor="${lb.a}"${lb.rot ? ` transform="rotate(-45 ${lb.x} ${lb.y})"` : ''}>${esc(s.name)}</text></g>`;
+        `<text class="g-st-name${id === sel ? ' sel' : ''}${lb.inside ? ' in' : ''}" data-lb="1" text-anchor="${lb.a}"${lb.rot ? ` transform="rotate(-45 ${lb.x} ${lb.ys[0]})"` : ''}>` +
+        lb.lines.map((l, i) => `<tspan x="${lb.x.toFixed(1)}" y="${lb.ys[i].toFixed(1)}">${esc(l)}</tspan>`).join('') + '</text></g>';
     }
     layer.innerHTML = html;
     renderPanel(doc);
@@ -136,59 +137,106 @@
   }
 
   // ---------- station names (labels) ----------
-  // Eight sides around a station. A label is either placed by hand
-  // (station.label = { side, rot }) or automatically ("auto", the default).
+  // A name can go on 8 sides of its station, on two lines (long names with a
+  // space or hyphen), or inside the station when its box is big enough. It's
+  // either placed by hand (station.label = { side, rot }) or automatically.
   const SIDES = [
-    { id: 'E', name: 'Right', v: [1, 0], at: r => ({ x: r + 7, y: 5, a: 'start' }) },
-    { id: 'N', name: 'Above', v: [0, -1], at: r => ({ x: 0, y: -(r + 8), a: 'middle' }) },
-    { id: 'S', name: 'Below', v: [0, 1], at: r => ({ x: 0, y: r + 18, a: 'middle' }) },
-    { id: 'W', name: 'Left', v: [-1, 0], at: r => ({ x: -(r + 7), y: 5, a: 'end' }) },
-    { id: 'NE', name: 'Above right', v: [1, -1], at: r => ({ x: r + 3, y: -(r + 3), a: 'start' }) },
-    { id: 'SE', name: 'Below right', v: [1, 1], at: r => ({ x: r + 3, y: r + 13, a: 'start' }) },
-    { id: 'NW', name: 'Above left', v: [-1, -1], at: r => ({ x: -(r + 3), y: -(r + 3), a: 'end' }) },
-    { id: 'SW', name: 'Below left', v: [-1, 1], at: r => ({ x: -(r + 3), y: r + 13, a: 'end' }) }
+    { id: 'E', name: 'Right', v: [1, 0] },
+    { id: 'N', name: 'Above', v: [0, -1] },
+    { id: 'S', name: 'Below', v: [0, 1] },
+    { id: 'W', name: 'Left', v: [-1, 0] },
+    { id: 'NE', name: 'Above right', v: [1, -1] },
+    { id: 'SE', name: 'Below right', v: [1, 1] },
+    { id: 'NW', name: 'Above left', v: [-1, -1] },
+    { id: 'SW', name: 'Below left', v: [-1, 1] }
   ];
-  const SIDE = Object.fromEntries(SIDES.map(s => [s.id, s]));
-  const CHAR_W = 7.4, TEXT_H = 15; // rough size of 13 px semi-bold text
+  const INSIDE = { id: 'C', name: 'Inside the station', v: [0, 0] };
+  const SIDE = Object.fromEntries([...SIDES, INSIDE].map(s => [s.id, s]));
+  const CHAR_W = 7.4, LH = 15, GAP = 4; // rough size of 13 px semi-bold text
+  const IN_SCALE = 11 / 13;             // names inside a station are a bit smaller
 
-  // Rough box of a label, in world px: [x1, y1, x2, y2].
-  function box(s, r, side, rot, name) {
-    const p = pos(side, r, rot), w = Math.max(1, name.length) * CHAR_W;
-    const ox = s.gx * G, oy = s.gy * G;
-    if (rot) {
-      // turned 45° upwards: the text runs diagonally from its anchor
-      const d = w * Math.SQRT1_2, sx = p.a === 'end' ? -1 : 1;
-      const x1 = ox + p.x, y1 = oy + p.y;
-      return [Math.min(x1, x1 + sx * d) - 6, Math.min(y1, y1 - sx * d) - 8, Math.max(x1, x1 + sx * d) + 6, Math.max(y1, y1 - sx * d) + 4];
+  // "Theobald-Ziegler-Straße" -> ["Theobald-Ziegler-", "Straße"]: split at the
+  // space or hyphen closest to the middle.
+  function twoLines(name) {
+    if (name.length < 13) return null;
+    let best = -1;
+    for (let i = 1; i < name.length - 1; i++) {
+      if (name[i] === ' ' || name[i] === '-' || name[i] === '/') {
+        if (best < 0 || Math.abs(i - name.length / 2) < Math.abs(best - name.length / 2)) best = i;
+      }
     }
-    const x1 = p.a === 'start' ? p.x : p.a === 'end' ? p.x - w : p.x - w / 2;
-    return [ox + x1, oy + p.y - 11, ox + x1 + w, oy + p.y + TEXT_H - 11];
+    if (best < 0) return null;
+    const cut = name[best] === ' ' ? best : best + 1;
+    return [name.slice(0, cut).trim(), name.slice(cut).trim()];
   }
-  // Where the text starts. A name turned 45° reads upwards to the right, so on the
-  // upper/right sides it starts at the station, on the lower/left sides it ends there.
-  function pos(side, r, rot) {
-    const p = side.at(r);
-    if (!rot) return p;
-    const lean = side.v[0] - side.v[1];
-    const a = lean > 0 || side.id === 'SE' ? 'start' : 'end';
-    const x = side.id === 'N' ? 2 : side.id === 'S' ? -2 : p.x;
-    return { x, y: side.id === 'S' ? r + 10 : p.y, a };
+
+  // The station's shape as a box around its grid point: [x0, y0, x1, y1].
+  function shapeBox(sh, t) {
+    if (!sh || sh.kind === 'circle') {
+      const x = sh ? sh.x : 0, y = sh ? sh.y : 0, r = t.r + t.w / 2;
+      return [x - r, y - r, x + r, y + r];
+    }
+    const c = Math.cos(sh.angle * Math.PI / 180), s = Math.sin(sh.angle * Math.PI / 180), h = sh.w / 2;
+    const xs = [], ys = [];
+    for (const [x, y] of [[sh.x - h, sh.y - h], [sh.x + sh.wd + h, sh.y - h], [sh.x - h, sh.y + sh.ht + h], [sh.x + sh.wd + h, sh.y + sh.ht + h]]) {
+      xs.push(x * c - y * s); ys.push(x * s + y * c);
+    }
+    return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+  }
+
+  // One way to write a station's name: where the text goes (relative to the
+  // grid point) and the box it covers.
+  function candidate(sh, t, side, lines) {
+    const bb = shapeBox(sh, t);
+    const inside = side.id === 'C';
+    const k = inside ? IN_SCALE : 1;
+    const w = Math.max(...lines.map(l => l.length)) * CHAR_W * k, h = lines.length * LH * k;
+    const [vx, vy] = side.v;
+    const cx = (bb[0] + bb[2]) / 2, cy = (bb[1] + bb[3]) / 2;
+    let left = vx > 0 ? bb[2] + GAP : vx < 0 ? bb[0] - GAP - w : cx - w / 2;
+    let top = vy > 0 ? bb[3] + GAP - 2 : vy < 0 ? bb[1] - GAP + 2 - h : cy - h / 2;
+    if (vx && vy) { left += vx > 0 ? -GAP : GAP; top += vy > 0 ? -GAP / 2 : GAP / 2; } // corners sit snugly
+    if (inside) { left = cx - w / 2; top = cy - h / 2; }
+    const a = inside || !vx ? 'middle' : vx > 0 ? 'start' : 'end';
+    const x = a === 'start' ? left : a === 'end' ? left + w : left + w / 2;
+    return { side: side.id, lines, a, x, ys: lines.map((_, i) => top + (i * LH + 11) * k), box: [left, top, left + w, top + h], inside };
+  }
+
+  // Inside fits when the station is an upright box or bar wide and tall enough.
+  function fitsInside(sh, lines) {
+    if (!sh || sh.kind !== 'bar' || sh.angle % 90) return false;
+    const upright = sh.angle % 180 === 0;
+    const W = upright ? sh.wd : sh.ht, H = upright ? sh.ht : sh.wd;
+    return W >= Math.max(...lines.map(l => l.length)) * CHAR_W * IN_SCALE + 6 && H >= lines.length * LH * IN_SCALE;
+  }
+
+  // A name turned 45° (by hand) reads upwards to the right: on the upper/right
+  // sides it starts at the station, on the lower/left sides it ends there.
+  function turned(sh, t, side, name) {
+    const bb = shapeBox(sh, t), r = Math.max(-bb[0], bb[2], -bb[1], bb[3]);
+    const [vx, vy] = side.v;
+    const a = vx - vy > 0 || side.id === 'SE' ? 'start' : 'end';
+    const x = vx ? vx * (r + 3) : (side.id === 'N' ? 2 : -2), y = vy ? vy * (r + 3) + (vy > 0 ? 8 : 0) : 5;
+    const d = name.length * CHAR_W * Math.SQRT1_2, sx = a === 'end' ? -1 : 1;
+    return { side: side.id, lines: [name], a, x, ys: [y], rot: true,
+      box: [Math.min(x, x + sx * d) - 6, Math.min(y, y - sx * d) - 8, Math.max(x, x + sx * d) + 6, Math.max(y, y - sx * d) + 4] };
   }
   const overlap = (a, b) => Math.max(0, Math.min(a[2], b[2]) - Math.max(a[0], b[0])) * Math.max(0, Math.min(a[3], b[3]) - Math.max(a[1], b[1]));
 
-  // Hand-placed labels first, then each automatic label takes the side that
-  // collides least with its own lines, other lines, stations and labels.
+  // Hand-placed names first, then the busiest stations, each taking the way of
+  // writing that collides least with lines, stations and names already placed.
+  // A second round lets every name move again now that all the others are known.
   function placeLabels(doc, used, shapes) {
-    const out = {}, placed = [];
+    const out = {};
     const ids = Object.keys(doc.stations);
-    // how far a station's shape reaches from its grid point
-    const R = id => { const sh = shapes && shapes.get(id); return sh ? Math.max(sh.ext, (T[doc.stations[id].type] || T.single).r) : (T[doc.stations[id].type] || T.single).r; };
-    // points along every line, every 8 px, indexed in 64 px cells
+    const tOf = id => T[doc.stations[id].type] || T.single;
+    const at = (id, b) => [b[0] + doc.stations[id].gx * G, b[1] + doc.stations[id].gy * G, b[2] + doc.stations[id].gx * G, b[3] + doc.stations[id].gy * G];
+    // points along every line, every 6 px, indexed in 64 px cells
     const PC = 64, pts = new Map();
     const pkey = (x, y) => Math.floor(x / PC) + ',' + Math.floor(y / PC);
     for (const pl of (Grid.lineGeometry ? Grid.lineGeometry(doc) : [])) {
       for (let i = 0; i < pl.length - 1; i++) {
-        const [x1, y1] = pl[i], [x2, y2] = pl[i + 1], n = Math.max(1, Math.ceil(Math.hypot(x2 - x1, y2 - y1) / 8));
+        const [x1, y1] = pl[i], [x2, y2] = pl[i + 1], n = Math.max(1, Math.ceil(Math.hypot(x2 - x1, y2 - y1) / 6));
         for (let k = 0; k <= n; k++) {
           const x = x1 + (x2 - x1) * k / n, y = y1 + (y2 - y1) * k / n, key = pkey(x, y);
           if (!pts.has(key)) pts.set(key, []);
@@ -196,48 +244,73 @@
         }
       }
     }
-    // boxes of stations and placed labels, indexed the same way
+    // boxes of stations and placed names, indexed the same way: [box, cost per px², owner]
     const boxes = new Map();
-    const addBox = (b, w) => {
-      for (let x = Math.floor(b[0] / PC); x <= Math.floor(b[2] / PC); x++) for (let y = Math.floor(b[1] / PC); y <= Math.floor(b[3] / PC); y++) {
-        const key = x + ',' + y; if (!boxes.has(key)) boxes.set(key, []); boxes.get(key).push([b, w]);
-      }
-    };
-    for (const id of ids) { const s = doc.stations[id], r = R(id) + 2; addBox([s.gx * G - r, s.gy * G - r, s.gx * G + r, s.gy * G + r], 10); }
-    const cost = b => {
+    const cellsOf = b => { const out = []; for (let x = Math.floor(b[0] / PC); x <= Math.floor(b[2] / PC); x++) for (let y = Math.floor(b[1] / PC); y <= Math.floor(b[3] / PC); y++) out.push(x + ',' + y); return out; };
+    const addBox = (b, w, owner) => { const e = [b, w, owner]; for (const k of cellsOf(b)) { if (!boxes.has(k)) boxes.set(k, []); boxes.get(k).push(e); } return e; };
+    const removeBox = e => { for (const k of cellsOf(e[0])) { const l = boxes.get(k); if (l) boxes.set(k, l.filter(x => x !== e)); } };
+    for (const id of ids) addBox(at(id, shapeBox(shapes.get(id), tOf(id))), 0.5, null);
+    const cost = (b, inside) => {
       let c = 0;
       const seen = new Set();
-      for (let x = Math.floor(b[0] / PC); x <= Math.floor(b[2] / PC); x++) for (let y = Math.floor(b[1] / PC); y <= Math.floor(b[3] / PC); y++) {
-        const key = x + ',' + y, p = pts.get(key);
-        if (p) for (let i = 0; i < p.length; i += 2) if (p[i] > b[0] && p[i] < b[2] && p[i + 1] > b[1] && p[i + 1] < b[3]) c += 4;
-        for (const o of boxes.get(key) || []) { if (seen.has(o)) continue; seen.add(o); c += overlap(b, o[0]) / o[1]; }
+      for (const key of cellsOf(b)) {
+        const p = pts.get(key);
+        if (p && !inside) for (let i = 0; i < p.length; i += 2) if (p[i] > b[0] - 1 && p[i] < b[2] + 1 && p[i + 1] > b[1] - 1 && p[i + 1] < b[3] + 1) c += 3;
+        for (const o of boxes.get(key) || []) {
+          if (seen.has(o)) continue; seen.add(o);
+          if (inside && o[2] === null && overlap(b, o[0]) >= (b[2] - b[0]) * (b[3] - b[1]) * 0.99) continue; // its own station
+          c += overlap(b, o[0]) * o[1];
+        }
       }
       return c;
     };
-    const set = (id, side, rot) => {
-      const s = doc.stations[id];
-      const p = pos(side, R(id), rot);
-      out[id] = { ...p, rot, side: side.id };
-      addBox(box(s, R(id), side, rot, s.name), 20);
-    };
-    const manual = id => { const l = doc.stations[id].label; return l && SIDE[l.side] ? l : null; };
-    for (const id of ids) { const m = manual(id); if (m) set(id, SIDE[m.side], !!m.rot); }
-    for (const id of ids) {
-      if (manual(id)) continue;
-      const s = doc.stations[id], r = R(id), rot = !!(s.label && s.label.rot);
-      let best = null, bestScore = Infinity;
-      for (const [i, side] of SIDES.entries()) {
-        const b = box(s, r, side, rot, s.name);
-        let score = i * 0.01; // small preference for the order above
-        // own lines leaving on this side (or 45° next to it)
-        for (const [dx, dy] of used[id] || []) {
-          const ang = Math.abs(Math.atan2(dy, dx) - Math.atan2(side.v[1], side.v[0]));
-          if (Math.min(ang, 2 * Math.PI - ang) < 0.8) score += 100;
-        }
-        score += cost(b);
-        if (score < bestScore) { bestScore = score; best = side; }
+    // every way to write this station's name, with a small preference cost
+    const options = id => {
+      const s = doc.stations[id], sh = shapes.get(id), t = tOf(id);
+      if (s.label && s.label.rot) return SIDES.map((sd, i) => [turned(sh, t, sd, s.name), i * 0.05]);
+      const out = [];
+      const split = twoLines(s.name);
+      for (const lines of split ? [[s.name], split] : [[s.name]]) {
+        const extra = lines.length > 1 ? 6 : 0;
+        if (fitsInside(sh, lines)) out.push([candidate(sh, t, INSIDE, lines), extra - 4]);
+        SIDES.forEach((sd, i) => out.push([candidate(sh, t, sd, lines), extra + i * 0.05 + (sd.v[0] && sd.v[1] ? 1 : 0)]));
       }
-      set(id, best, rot);
+      return out;
+    };
+    const entries = {};
+    const choose = id => {
+      let best = null, bestScore = Infinity;
+      for (const [c, pref] of options(id)) {
+        let score = pref + cost(at(id, c.box), c.inside);
+        // own lines leaving on this side (or 45° next to it)
+        if (!c.inside && !c.rot) {
+          const sd = SIDE[c.side];
+          for (const [dx, dy] of used[id] || []) {
+            const ang = Math.abs(Math.atan2(dy, dx) - Math.atan2(sd.v[1], sd.v[0]));
+            if (Math.min(ang, 2 * Math.PI - ang) < 0.5) score += 25;
+          }
+        }
+        if (score < bestScore) { bestScore = score; best = c; }
+      }
+      return best;
+    };
+    const put = (id, c) => { out[id] = c; entries[id] = addBox(at(id, c.box), 1, id); };
+    // by hand
+    const manual = id => { const l = doc.stations[id].label; return l && SIDE[l.side] ? l : null; };
+    for (const id of ids) {
+      const m = manual(id); if (!m) continue;
+      const s = doc.stations[id], sh = shapes.get(id), t = tOf(id);
+      if (m.rot) put(id, turned(sh, t, SIDE[m.side] === INSIDE ? SIDES[0] : SIDE[m.side], s.name));
+      else if (m.side === 'C') put(id, fitsInside(sh, [s.name]) ? candidate(sh, t, INSIDE, [s.name]) : choose(id));
+      else put(id, candidate(sh, t, SIDE[m.side], [s.name]));
+    }
+    // automatic: busiest stations first (bigger shapes, then interchanges)
+    const served = {};
+    for (const l of doc.lines || []) for (const st of new Set(l.stops)) served[st] = (served[st] || 0) + 1;
+    const auto = ids.filter(id => !manual(id)).sort((a, b) => (served[b] || 0) - (served[a] || 0));
+    for (const id of auto) put(id, choose(id));
+    for (let round = 0; round < (Grid.quick ? 0 : 2); round++) {
+      for (const id of auto) { removeBox(entries[id]); put(id, choose(id)); }
     }
     return out;
   }
@@ -258,7 +331,7 @@
       <div class="grid">
         <label class="wide">Station name<input id="gName" type="text" maxlength="60" value="${esc(s.name)}"></label>
         <label class="wide">Type<select id="gType">${TYPES.map(t => `<option value="${t.id}"${t.id === (s.type || 'single') ? ' selected' : ''}>${t.label}</option>`).join('')}</select></label>
-        <label>Name position<select id="gSide"><option value="auto">Automatic</option>${SIDES.map(x => `<option value="${x.id}"${s.label && s.label.side === x.id ? ' selected' : ''}>${x.name}</option>`).join('')}</select></label>
+        <label>Name position<select id="gSide"><option value="auto">Automatic</option>${[...SIDES, INSIDE].map(x => `<option value="${x.id}"${s.label && s.label.side === x.id ? ' selected' : ''}>${x.name}</option>`).join('')}</select></label>
         <label>Name angle<select id="gRot"><option value="0">Level</option><option value="45"${s.label && s.label.rot ? ' selected' : ''}>Turned 45°</option></select></label>
       </div>
       <p class="gnote">Tip: drag a station's name to put it on another side.</p>

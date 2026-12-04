@@ -335,7 +335,7 @@
       }
       for (const [a, b] of E) {
         const pa = P.get(a), pb = P.get(b);
-        const vx = pb[0] - pa[0], vy = pb[1] - pa[1], L = Math.max(Math.hypot(vx, vy), 1.2);
+        const vx = pb[0] - pa[0], vy = pb[1] - pa[1], L = Math.max(Math.hypot(vx, vy), MIN_D * 1.1); // stations on a line spread along it rather than buckle sideways
         let best = DIRS[0], bd = -Infinity;
         for (const dir of DIRS) { const dot = (vx * dir[0] + vy * dir[1]); if (dot > bd) { bd = dot; best = dir; } }
         const tx = pa[0] + best[0] * L - pb[0], ty = pa[1] + best[1] * L - pb[1];
@@ -384,7 +384,127 @@
       taken.add(bx + ',' + by);
       res.set(i, [bx, by]);
     }
+    tidy(res, out, taken, Math.ceil(MIN_D - 0.3));
     return res;
+  }
+
+  // ---------- tidy up: remove unnecessary bends ----------
+  // Move stations by up to two grid points where that makes the lines cleaner:
+  // links that run straight or at exactly 45° (no bend needed in between),
+  // lines that run straight through stations, and not too far from where the
+  // station was. Repeated until nothing improves.
+  function tidy(res, out, taken, minGap) {
+    const start = new Map([...res].map(([i, p]) => [i, p.slice()]));
+    const edges = new Map(), turns = [];
+    for (const o of out) {
+      const st = o.stops;
+      for (let k = 1; k < st.length; k++) if (st[k - 1] !== st[k]) edges.set(st[k - 1] < st[k] ? st[k - 1] + ',' + st[k] : st[k] + ',' + st[k - 1], [st[k - 1], st[k]]);
+      for (let k = 1; k < st.length - 1; k++) if (st[k - 1] !== st[k] && st[k] !== st[k + 1]) turns.push([st[k - 1], st[k], st[k + 1]]);
+    }
+    const E = [...edges.values()];
+    const edgesOf = new Map(), turnsOf = new Map();
+    const push = (m, k, v) => { if (!m.has(k)) m.set(k, []); m.get(k).push(v); };
+    for (const e of E) { push(edgesOf, e[0], e); push(edgesOf, e[1], e); }
+    for (const t of turns) for (const i of t) push(turnsOf, i, t);
+
+    // a link needs a bend unless it is straight or exactly diagonal
+    const bent = (a, b) => { const dx = Math.abs(b[0] - a[0]), dy = Math.abs(b[1] - a[1]); return dx && dy && dx !== dy ? 1 : 0; };
+    // the direction a link leaves a, as a multiple of 45°
+    const dirAt = (a, b) => {
+      const dx = b[0] - a[0], dy = b[1] - a[1], ax = Math.abs(dx), ay = Math.abs(dy);
+      if (!bent(a, b)) return Math.round(Math.atan2(dy, dx) / (Math.PI / 4));
+      return Math.round(Math.atan2(ax > ay ? 0 : Math.sign(dy), ax > ay ? Math.sign(dx) : 0) / (Math.PI / 4));
+    };
+    // how sharply a line turns at a station: 0 straight, 1 = 45°, 2 = 90°, 3 = 135°
+    const turnCost = (p, q, r) => {
+      const d1 = dirAt(p, q), d2 = dirAt(q, r);
+      const t = Math.abs(((d2 - d1) % 8 + 12) % 8 - 4);
+      return [0, 1, 2.5, 6, 10][4 - t] || 0;
+    };
+    const local = i => {
+      let c = 0;
+      for (const [a, b] of edgesOf.get(i) || []) {
+        const pa = res.get(a), pb = res.get(b);
+        c += bent(pa, pb) * 5;
+        // very long links on a crowded map are fine, links of one cell are cramped
+        if (Math.max(Math.abs(pa[0] - pb[0]), Math.abs(pa[1] - pb[1])) < 2) c += 1;
+      }
+      for (const [a, b, d] of turnsOf.get(i) || []) c += turnCost(res.get(a), res.get(b), res.get(d));
+      const s = start.get(i), p = res.get(i);
+      return c + 0.6 * Math.hypot(p[0] - s[0], p[1] - s[1]);
+    };
+    // a move must not put a station on a link of another line
+    const onLink = (i, x, y) => {
+      for (const [a, b] of E) {
+        if (a === i || b === i) continue;
+        const pa = res.get(a), pb = res.get(b);
+        if (Math.min(pa[0], pb[0]) > x || Math.max(pa[0], pb[0]) < x || Math.min(pa[1], pb[1]) > y || Math.max(pa[1], pb[1]) < y) continue;
+        const dx = pb[0] - pa[0], dy = pb[1] - pa[1];
+        if (!bent(pa, pb) && dx * (y - pa[1]) === dy * (x - pa[0])) return true;
+      }
+      return false;
+    };
+    // Safeguards, so tidying never scrambles the map:
+    // 1. a link may turn by at most 45° from where the layout put it
+    const origin = new Map(E.map(e => [e, [start.get(e[1])[0] - start.get(e[0])[0], start.get(e[1])[1] - start.get(e[0])[1]]]));
+    const keepsDirection = i => (edgesOf.get(i) || []).every(e => {
+      const [ox, oy] = origin.get(e), p = res.get(e[0]), q = res.get(e[1]);
+      const nx = q[0] - p[0], ny = q[1] - p[1];
+      const cos = (ox * nx + oy * ny) / (Math.hypot(ox, oy) * Math.hypot(nx, ny) || 1);
+      return cos > 0.7;
+    });
+    // 2. a move may not make links cross that didn't cross before
+    const cross = (a, b, c, d) => {
+      const o = (p, q, r) => Math.sign((q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]));
+      return o(a, b, c) * o(a, b, d) < 0 && o(c, d, a) * o(c, d, b) < 0;
+    };
+    const crossings = i => {
+      let n = 0;
+      for (const e of edgesOf.get(i) || []) {
+        const p = res.get(e[0]), q = res.get(e[1]);
+        for (const f of E) {
+          if (f === e || f[0] === e[0] || f[0] === e[1] || f[1] === e[0] || f[1] === e[1]) continue;
+          const r = res.get(f[0]), t = res.get(f[1]);
+          if (Math.max(r[0], t[0]) < Math.min(p[0], q[0]) || Math.min(r[0], t[0]) > Math.max(p[0], q[0]) ||
+              Math.max(r[1], t[1]) < Math.min(p[1], q[1]) || Math.min(r[1], t[1]) > Math.max(p[1], q[1])) continue;
+          if (cross(p, q, r, t)) n++;
+        }
+      }
+      return n;
+    };
+    const ids = [...res.keys()];
+    for (let pass = 0; pass < 10; pass++) {
+      let moved = 0;
+      for (const i of ids) {
+        const p = res.get(i);
+        // cost of this station and its neighbours (their links and turns change too)
+        const around = () => local(i) + (edgesOf.get(i) || []).reduce((t, [a, b]) => t + local(a === i ? b : a), 0);
+        const before = around();
+        const crossBefore = crossings(i);
+        let best = null, bestDelta = -0.01;
+        for (let dx = -2; dx <= 2; dx++) for (let dy = -2; dy <= 2; dy++) {
+          if (!dx && !dy) continue;
+          const x = p[0] + dx, y = p[1] + dy;
+          if (taken.has(x + ',' + y)) continue;
+          // keep the layout's spacing: no other station closer than minGap grid points
+          let tooClose = false;
+          for (let ax = -minGap + 1; ax < minGap && !tooClose; ax++) for (let ay = -minGap + 1; ay < minGap; ay++) {
+            if ((ax || ay) && taken.has((x + ax) + ',' + (y + ay)) && !(x + ax === p[0] && y + ay === p[1])) { tooClose = true; break; }
+          }
+          if (tooClose) continue;
+          res.set(i, [x, y]);
+          const delta = around() - before;
+          const ok = delta < bestDelta && keepsDirection(i) && crossings(i) <= crossBefore;
+          res.set(i, p);
+          if (ok && !onLink(i, x, y)) { best = [x, y]; bestDelta = delta; }
+        }
+        if (best) {
+          taken.delete(p[0] + ',' + p[1]); taken.add(best[0] + ',' + best[1]);
+          res.set(i, best); moved++;
+        }
+      }
+      if (!moved) break;
+    }
   }
 
   // for testing

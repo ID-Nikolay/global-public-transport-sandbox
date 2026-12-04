@@ -15,6 +15,7 @@
     .g-ln{fill:none;stroke-linecap:round;stroke-linejoin:round}
     .g-st-dot{fill:#fff;stroke:#14201d}
     .g-st-name{font:600 13px ${FONT};fill:#14201d;paint-order:stroke;stroke:#fff;stroke-width:4px;stroke-linejoin:round}
+    .g-st-name.in{font-size:11px;stroke:none}
     .g-river{fill:none;stroke:#b9dcf4;stroke-linecap:round;stroke-linejoin:round}
     .g-river-name{font:italic 500 12px ${FONT};fill:#3d7fb3}
     .g-zone{fill-opacity:.12;stroke-width:2;stroke-dasharray:8 6;stroke-linejoin:round}
