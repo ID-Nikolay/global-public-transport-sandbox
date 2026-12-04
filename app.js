@@ -136,26 +136,24 @@
     map.addLayer({ id: 'lines-hl', type: 'line', source: 'net', filter: ['==', ['get', 'key'], ''],
       layout: { 'line-join': 'round', 'line-cap': 'round' },
       paint: { 'line-color': ['get', 'color'], 'line-width': ['interpolate', ['linear'], ['zoom'], 9, 4, 15, 10], 'line-offset': offset } });
-    // connectors between the dots of one station (dark edge, white inside)
-    map.addLayer({ id: 'st-link-case', type: 'line', source: 'st-link', minzoom: 10.5,
+    // interchanges: one white shape with a dark edge over all their lines
+    const R = (z11, z16, big11, big16) => ['interpolate', ['linear'], ['zoom'], 11, ['case', ['==', ['get', 'big'], 1], big11, z11], 16, ['case', ['==', ['get', 'big'], 1], big16, z16]];
+    map.addLayer({ id: 'st-shape-case', type: 'line', source: 'st-link', minzoom: 10.5,
       layout: { 'line-cap': 'round', 'line-join': 'round' },
-      paint: { 'line-color': '#14201d', 'line-opacity': ['case', planned, 0.5, 1], 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 3.5, 16, 10] } });
-    map.addLayer({ id: 'st-link', type: 'line', source: 'st-link', minzoom: 10.5,
+      paint: { 'line-color': '#14201d', 'line-opacity': ['case', planned, 0.55, 1], 'line-offset': offset, 'line-width': R(6.4, 15, 8.4, 19) } });
+    map.addLayer({ id: 'st-shape', type: 'line', source: 'st-link', minzoom: 10.5,
       layout: { 'line-cap': 'round', 'line-join': 'round' },
-      paint: { 'line-color': '#fff', 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 1.6, 16, 5.5] } });
-    // a dot on each line a station serves; wider where lines run side by side on one track
-    const span = ['coalesce', ['get', 'span'], 0];
+      paint: { 'line-color': ['case', planned, '#e9ecea', '#fff'], 'line-offset': offset, 'line-width': R(4, 10, 6, 14) } });
+    // a stop on one line: a dot in the line's colour
     map.addLayer({ id: 'st', type: 'circle', source: 'st', minzoom: 10.5,
       paint: { 'circle-color': ['case', planned, '#e9ecea', '#fff'], 'circle-stroke-color': ['get', 'color'], 'circle-stroke-opacity': ['case', planned, 0.75, 1],
-        'circle-radius': ['interpolate', ['linear'], ['zoom'],
-          11, ['+', ['case', ['==', ['get', 'big'], 1], 3, 2], ['*', ['min', span, 2], 1.5]],
-          16, ['+', ['case', ['==', ['get', 'big'], 1], 7, 5], ['*', ['min', span, 2], 4]]],
+        'circle-radius': ['interpolate', ['linear'], ['zoom'], 11, ['case', ['==', ['get', 'big'], 1], 3, 2], 16, ['case', ['==', ['get', 'big'], 1], 7, 5]],
         'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 11, 1.2, 16, 2.5] } });
     map.addLayer({ id: 'st-label', type: 'symbol', source: 'st-lab', minzoom: 13,
       layout: { 'text-field': ['get', 'name'], 'text-font': ['Noto Sans Regular'], 'text-size': 12, 'text-offset': [0, 1.1], 'text-anchor': 'top', 'text-optional': true },
       paint: { 'text-color': '#14201d', 'text-halo-color': '#fff', 'text-halo-width': 1.5 } });
 
-    for (const id of ['lines', 'lines-plan', 'lines-hl', 'st']) {
+    for (const id of ['lines', 'lines-plan', 'lines-hl', 'st', 'st-shape']) {
       map.on('mouseenter', id, () => { if (!(editor() && editor().drawing)) map.getCanvas().style.cursor = 'pointer'; });
       map.on('mouseleave', id, () => { if (!(editor() && editor().drawing)) map.getCanvas().style.cursor = ''; });
     }
@@ -163,7 +161,7 @@
       if (editor() && editor().onMapClick(e)) return;
       const pad = 6;
       const box = [[e.point.x - pad, e.point.y - pad], [e.point.x + pad, e.point.y + pad]];
-      const st = map.queryRenderedFeatures(box, { layers: ['st'] })[0];
+      const st = map.queryRenderedFeatures(box, { layers: ['st', 'st-shape'] })[0];
       let html = '';
       if (st) {
         const p = st.properties;
@@ -219,9 +217,9 @@
     const modes = ['in', ['get', 'mode'], ['literal', [...state.on]]];
     map.setFilter('lines', ['all', modes, ['!', planned]]);
     map.setFilter('lines-plan', ['all', modes, planned]);
-    map.setFilter('st', modes);
+    map.setFilter('st', ['all', modes, ['!=', ['coalesce', ['get', 'g'], 0], 1]]);
     // connectors are rebuilt for the line types shown; a name shows when any of its station's lines does
-    if (map.getSource('st-link')) map.getSource('st-link').setData(stationLinks());
+    if (map.getSource('st-link')) map.getSource('st-link').setData(stationShapes());
     map.setFilter('st-label', ['any', ...[...state.on].map(m => ['in', m, ['get', 'modes']]), false]);
     map.setFilter('lines-hl', ['==', ['get', 'key'], state.sel || '']);
     map.setPaintProperty('lines', 'line-opacity', state.sel ? 0.2 : 0.95);
@@ -284,7 +282,7 @@
     }
     const groups = new Map();
     list.forEach((f, i) => { const r = root(i); if (!groups.has(r)) groups.set(r, []); groups.get(r).push(f); });
-    const groups2 = []; // stations with more than one dot (joined by connectors, see stationLinks)
+    const groups2 = []; // interchanges and stops on lines side by side (drawn by stationShapes)
 
     for (const members of groups.values()) {
       const modesAll = new Set(members.flatMap(f => String(f.properties.modes).split(',')));
@@ -304,26 +302,32 @@
             const [dist, at] = nearest(p, a, b);
             if (dist > (SNAP_M[fp.mode] || 150)) continue;
             const cur = best.get(fp.key);
-            if (!cur || dist < cur.dist) best.set(fp.key, { dist, at, f });
+            if (!cur || dist < cur.dist) best.set(fp.key, { dist, at, f, dir: [b[0] - a[0], b[1] - a[1]] });
           }
         }
       }
       const p = main.geometry.coordinates;
       // lines on the same track get one dot, wide enough for all of them
       const dots = [];
-      for (const { at, f } of [...best.values()].sort((u, v) => M[v.f.properties.mode].sort - M[u.f.properties.mode].sort)) {
+      for (const { at, f, dir } of [...best.values()].sort((u, v) => M[v.f.properties.mode].sort - M[u.f.properties.mode].sort)) {
         // (and one line's two tracks, a few metres apart, also get one dot)
         const gap = o => Math.hypot((o.at[0] - at[0]) * kx, (o.at[1] - at[1]) * ky);
         const same = dots.find(o => gap(o) < 12 || (o.color === f.properties.color && gap(o) < 30));
         const off = Math.abs(f.properties.off || 0);
         if (same) { same.span = Math.max(same.span, off); continue; }
-        dots.push({ at, span: off, mode: f.properties.mode, color: f.properties.color });
+        // a step of 0.3 m along the track (for drawing a bar across lines side by side)
+        const mx = dir[0] * kx, my = dir[1] * ky, ml = Math.hypot(mx, my) || 1;
+        const step = [mx / ml * 0.3 / kx, my / ml * 0.3 / ky];
+        dots.push({ at, span: off, mode: f.properties.mode, color: f.properties.color, step });
       }
-      if (!dots.length) dots.push({ at: p, span: 0, mode: props.mode, color: props.color }); // no line found: keep it where it is
+      if (!dots.length) dots.push({ at: p, span: 0, mode: props.mode, color: props.color, step: [0.3 / kx, 0] }); // no line found: keep it where it is
+      // an interchange (several dots) or a stop on lines side by side gets one
+      // white shape over all its lines (drawn by stationShapes); others a dot
+      const shaped = dots.length > 1 || dots.some(o => o.span > 0);
       for (const o of dots) {
-        pts.push({ type: 'Feature', properties: { ...props, mode: o.mode, color: o.color, span: o.span }, geometry: { type: 'Point', coordinates: o.at } });
+        pts.push({ type: 'Feature', properties: { ...props, mode: o.mode, color: o.color, span: o.span, g: shaped ? 1 : 0 }, geometry: { type: 'Point', coordinates: o.at } });
       }
-      if (dots.length > 1) groups2.push({ dots, status: props.status });
+      if (shaped) groups2.push({ dots, props });
       // the name goes below the station's lowest dot (names are written underneath), so it covers none of them
       const low = dots.reduce((m, o) => (o.at[1] < m.at[1] ? o : m), dots[0]);
       labels.push({ type: 'Feature', properties: props, geometry: { type: 'Point', coordinates: low.at } });
@@ -335,23 +339,33 @@
     };
   }
 
-  // Connectors join the dots of a station whose line types are switched on:
-  // the shortest links that join them all (so hiding e.g. regional trains
-  // never leaves a tram dot hanging on its own).
+  // Interchanges and stops on lines side by side are one white shape with a
+  // dark edge over all their lines (like on printed metro maps and in the grid
+  // designer): a bar across each group of lines side by side (drawn with the
+  // same sideways offsets as the lines, so it fits at every zoom), and wide
+  // links joining the station's dots. Only line types switched on count.
   let stationGroups = [];
-  function stationLinks() {
+  function stationShapes() {
     const features = [];
-    for (const { dots, status } of stationGroups) {
+    for (const { dots, props } of stationGroups) {
       const vis = dots.filter(o => state.on.has(o.mode));
-      if (vis.length < 2) continue;
+      if (!vis.length) continue;
+      const p = { name: props.name, modes: props.modes, status: props.status, big: props.big };
+      for (const o of vis) {
+        // short pieces along the track, shifted sideways across all its lines
+        for (let off = -o.span; off <= o.span + 1e-6; off += 0.5) {
+          features.push({ type: 'Feature', properties: { ...p, off }, geometry: { type: 'LineString', coordinates: [o.at, [o.at[0] + o.step[0], o.at[1] + o.step[1]]] } });
+        }
+      }
+      // join the dots: the shortest links that connect them all
       const done = [vis[0]], left = vis.slice(1);
       while (left.length) {
         let best = null;
-        for (const a of done) for (const b of left) {
-          const dd = Math.hypot(a.at[0] - b.at[0], a.at[1] - b.at[1]);
-          if (!best || dd < best[0]) best = [dd, a, b];
+        for (const u of done) for (const w of left) {
+          const dd = Math.hypot(u.at[0] - w.at[0], u.at[1] - w.at[1]);
+          if (!best || dd < best[0]) best = [dd, u, w];
         }
-        features.push({ type: 'Feature', properties: { status }, geometry: { type: 'LineString', coordinates: [best[1].at, best[2].at] } });
+        features.push({ type: 'Feature', properties: { ...p, off: 0 }, geometry: { type: 'LineString', coordinates: [best[1].at, best[2].at] } });
         done.push(best[2]); left.splice(left.indexOf(best[2]), 1);
       }
     }
@@ -368,7 +382,7 @@
     const c = connectStations(d);
     map.getSource('st').setData(c.pts);
     stationGroups = c.groups;
-    map.getSource('st-link').setData(stationLinks());
+    map.getSource('st-link').setData(stationShapes());
     map.getSource('st-lab').setData(c.labels);
     renderModes(); renderList(); applyFilter();
   }
