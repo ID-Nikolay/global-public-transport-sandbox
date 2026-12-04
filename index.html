@@ -61,6 +61,9 @@
     <h2>Start from the real network</h2>
     <p class="gnote" id="gaIntro">Build a grid map from this city’s real lines, then change it as you like.</p>
     <div id="gaModes"></div>
+    <label class="gaslide" for="gaSimple">Layout</label>
+    <input id="gaSimple" type="range" min="0" max="100" step="5" value="20" aria-describedby="gaSlideEnds">
+    <div class="gaends" id="gaSlideEnds"><span>True to the real map</span><span>Simpler lines</span></div>
     <button id="gaBuild" class="ghost" type="button">Build grid map</button>
     <p class="gnote" id="gaNote" role="status" aria-live="polite"></p>
   </section>

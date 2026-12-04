@@ -166,3 +166,8 @@ body[data-view=grid] .gridonly{display:block}
 #gridAuto .ghost{margin-top:8px}
 #gridAuto .gnote:last-child:empty{display:none}
 #gaIntro{margin:0 0 8px}
+
+/* grid: layout slider (true to the real map <-> simpler lines) */
+.gaslide{display:block;margin:10px 0 4px;font-size:12px;font-weight:600;color:var(--mute)}
+#gaSimple{width:100%;accent-color:var(--green)}
+.gaends{display:flex;justify-content:space-between;font-size:11.5px;color:var(--mute);margin-top:2px}
