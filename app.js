@@ -124,6 +124,7 @@
     map.addSource('st', { type: 'geojson', data: empty });
     map.addSource('st-link', { type: 'geojson', data: empty });
     map.addSource('st-area', { type: 'geojson', data: empty });
+    map.addSource('st-walk', { type: 'geojson', data: empty });
     map.addSource('st-lab', { type: 'geojson', data: empty });
     const sortKey = ['match', ['get', 'mode'], ...MODES.flatMap(m => [m.id, m.sort]), 0];
     // Planned and under-construction lines: striped (dashed).
@@ -137,6 +138,13 @@
     map.addLayer({ id: 'lines-hl', type: 'line', source: 'net', filter: ['==', ['get', 'key'], ''],
       layout: { 'line-join': 'round', 'line-cap': 'round' },
       paint: { 'line-color': ['get', 'color'], 'line-width': ['interpolate', ['linear'], ['zoom'], 9, 4, 15, 10], 'line-offset': offset } });
+    // thin walking links between the parts of a big station (e.g. Praterstern's U2 and tram)
+    map.addLayer({ id: 'st-walk-case', type: 'line', source: 'st-walk', minzoom: 10.5,
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: { 'line-color': '#14201d', 'line-opacity': ['case', planned, 0.5, 1], 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 3, 16, 7] } });
+    map.addLayer({ id: 'st-walk', type: 'line', source: 'st-walk', minzoom: 10.5,
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: { 'line-color': '#fff', 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 1.4, 16, 3.5] } });
     // interchanges: one white shape with a dark edge over all their lines
     const R = (z11, z16, big11, big16) => ['interpolate', ['linear'], ['zoom'], 11, ['case', ['==', ['get', 'big'], 1], big11, z11], 16, ['case', ['==', ['get', 'big'], 1], big16, z16]];
     map.addLayer({ id: 'st-shape-case', type: 'line', source: 'st-link', minzoom: 10.5,
@@ -222,7 +230,7 @@
     map.setFilter('lines-plan', ['all', modes, planned]);
     map.setFilter('st', ['all', modes, ['!=', ['coalesce', ['get', 'g'], 0], 1]]);
     // connectors are rebuilt for the line types shown; a name shows when any of its station's lines does
-    if (map.getSource('st-link')) { const sh = stationShapes(); map.getSource('st-link').setData(sh.lines); map.getSource('st-area').setData(sh.areas); }
+    if (map.getSource('st-link')) { const sh = stationShapes(); map.getSource('st-link').setData(sh.lines); map.getSource('st-area').setData(sh.areas); map.getSource('st-walk').setData(sh.walks); }
     map.setFilter('st-label', ['any', ...[...state.on].map(m => ['in', m, ['get', 'modes']]), false]);
     map.setFilter('lines-hl', ['==', ['get', 'key'], state.sel || '']);
     map.setPaintProperty('lines', 'line-opacity', state.sel ? 0.2 : 0.95);
@@ -330,7 +338,7 @@
       for (const o of dots) {
         pts.push({ type: 'Feature', properties: { ...props, mode: o.mode, color: o.color, span: o.span, g: shaped ? 1 : 0 }, geometry: { type: 'Point', coordinates: o.at } });
       }
-      if (shaped) groups2.push({ dots, props });
+      if (shaped) groups2.push({ dots, props, kx, ky });
       // the name goes below the station's lowest dot (names are written underneath), so it covers none of them
       const low = dots.reduce((m, o) => (o.at[1] < m.at[1] ? o : m), dots[0]);
       labels.push({ type: 'Feature', properties: props, geometry: { type: 'Point', coordinates: low.at } });
@@ -348,33 +356,49 @@
   // same sideways offsets as the lines, so it fits at every zoom), and wide
   // links joining the station's dots. Only line types switched on count.
   let stationGroups = [];
+  const SAME_PLACE_M = 45; // dots this close (one platform area) share one white shape
   function stationShapes() {
-    const features = [], areas = [];
-    for (const { dots, props } of stationGroups) {
+    const features = [], areas = [], walks = [];
+    for (const { dots, props, kx, ky } of stationGroups) {
       const vis = dots.filter(o => state.on.has(o.mode));
       if (!vis.length) continue;
       const p = { name: props.name, modes: props.modes, status: props.status, big: props.big };
+      const dist = (u, w) => Math.hypot((u.at[0] - w.at[0]) * kx, (u.at[1] - w.at[1]) * ky);
       for (const o of vis) {
         // short pieces along the track, shifted sideways across all its lines
         for (let off = -o.span; off <= o.span + 1e-6; off += 0.5) {
           features.push({ type: 'Feature', properties: { ...p, off }, geometry: { type: 'LineString', coordinates: [o.at, [o.at[0] + o.step[0], o.at[1] + o.step[1]]] } });
         }
       }
-      // join the dots: two make a capsule; three or more a rounded area around
-      // all of them (its outline is drawn as a wide line, which rounds it off)
-      if (vis.length === 2) {
-        features.push({ type: 'Feature', properties: { ...p, off: 0 }, geometry: { type: 'LineString', coordinates: [vis[0].at, vis[1].at] } });
-      } else if (vis.length > 2) {
-        const hull = convexHull(vis.map(o => o.at));
-        if (hull.length > 2) {
-          areas.push({ type: 'Feature', properties: p, geometry: { type: 'Polygon', coordinates: [[...hull, hull[0]]] } });
-          features.push({ type: 'Feature', properties: { ...p, off: 0 }, geometry: { type: 'LineString', coordinates: [...hull, hull[0]] } });
-        } else {
-          features.push({ type: 'Feature', properties: { ...p, off: 0 }, geometry: { type: 'LineString', coordinates: hull } });
+      // dots close together form one shape; shapes further apart get a thin walking link
+      const cl = vis.map((_, i) => i);
+      const top = i => { while (cl[i] !== i) i = cl[i] = cl[cl[i]]; return i; };
+      for (let i = 0; i < vis.length; i++) for (let j = i + 1; j < vis.length; j++) if (dist(vis[i], vis[j]) < SAME_PLACE_M) cl[top(i)] = top(j);
+      const parts = new Map();
+      vis.forEach((o, i) => { const r = top(i); if (!parts.has(r)) parts.set(r, []); parts.get(r).push(o); });
+      for (const part of parts.values()) {
+        if (part.length === 2) {
+          features.push({ type: 'Feature', properties: { ...p, off: 0 }, geometry: { type: 'LineString', coordinates: [part[0].at, part[1].at] } });
+        } else if (part.length > 2) {
+          const hull = convexHull(part.map(o => o.at));
+          if (hull.length > 2) areas.push({ type: 'Feature', properties: p, geometry: { type: 'Polygon', coordinates: [[...hull, hull[0]]] } });
+          features.push({ type: 'Feature', properties: { ...p, off: 0 }, geometry: { type: 'LineString', coordinates: hull.length > 2 ? [...hull, hull[0]] : hull } });
         }
       }
+      // walking links: the shortest ones that join all the shapes of the station
+      const reps = [...parts.values()];
+      const done = [reps[0]], left = reps.slice(1);
+      while (left.length) {
+        let best = null;
+        for (const u of done) for (const w of left) for (const a of u) for (const b of w) {
+          const dd = dist(a, b);
+          if (!best || dd < best[0]) best = [dd, a, b, w];
+        }
+        walks.push({ type: 'Feature', properties: { ...p }, geometry: { type: 'LineString', coordinates: [best[1].at, best[2].at] } });
+        done.push(best[3]); left.splice(left.indexOf(best[3]), 1);
+      }
     }
-    return { lines: { type: 'FeatureCollection', features }, areas: { type: 'FeatureCollection', features: areas } };
+    return { lines: { type: 'FeatureCollection', features }, areas: { type: 'FeatureCollection', features: areas }, walks: { type: 'FeatureCollection', features: walks } };
   }
   // smallest convex outline around some points (monotone chain)
   function convexHull(points) {
@@ -397,7 +421,7 @@
     const c = connectStations(d);
     map.getSource('st').setData(c.pts);
     stationGroups = c.groups;
-    { const sh = stationShapes(); map.getSource('st-link').setData(sh.lines); map.getSource('st-area').setData(sh.areas); }
+    { const sh = stationShapes(); map.getSource('st-link').setData(sh.lines); map.getSource('st-area').setData(sh.areas); map.getSource('st-walk').setData(sh.walks); }
     map.getSource('st-lab').setData(c.labels);
     renderModes(); renderList(); applyFilter();
   }
