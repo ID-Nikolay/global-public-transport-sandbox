@@ -123,3 +123,13 @@ body[data-view=grid] .gridonly{display:block}
 @media (max-width:700px){
   #grid{flex:none;height:58vh;order:-1}
 }
+/* grid designer: stations */
+#gsvg[data-tool=station]{cursor:crosshair}
+#gsvg[data-tool=station].panning{cursor:grabbing}
+.g-st{cursor:move}
+.g-st-hit{fill:transparent}
+.g-st-dot{fill:#fff;stroke:light-dark(#14201d,#e8f0ec)}
+.g-st-ring{fill:none;stroke:var(--focus);stroke-width:2;stroke-dasharray:4 3}
+.g-st-name{font:600 13px Inter,sans-serif;fill:var(--ink);paint-order:stroke;stroke:light-dark(#fbfcfb,#0f1b18);stroke-width:4px;stroke-linejoin:round;pointer-events:none}
+#gCard{margin-top:12px}
+#gCard + .gnote{margin-top:10px}
