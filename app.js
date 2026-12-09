@@ -124,7 +124,10 @@
   // with the zoom exactly like the line offsets above, so they keep covering
   // every line. Outlines go in one layer and fills in the next, so pills that
   // overlap (lines crossing) merge into one shape.
-  const SLOT = 6.5, PILL_T = 16, PILL_EDGE = 2.5, PILL_MAX = 24;
+  // Connectors between the pills of one station are thinner than the pills,
+  // like on the London Tube map: round stations joined by a short white bar
+  // with a black edge, so the station reads as one clean "dumbbell".
+  const SLOT = 6.5, PILL_T = 16, PILL_EDGE = 2.5, PILL_MAX = 24, LINK_T = 9;
   const pillSize = ['interpolate', ['linear'], ['zoom'], 9, 2.4 / SLOT, 15, 1];
   const pillOffset = ['match', ['get', 'c2'], ...Array.from({ length: 97 }, (_, i) => [i - 48, ['literal', [(i - 48) * SLOT / 2, 0]]]).flat(), ['literal', [0, 0]]];
   function pillImage(k, inset, color) {
@@ -168,11 +171,11 @@
     const isPt = ['==', ['geometry-type'], 'Point'], isLn = ['==', ['geometry-type'], 'LineString'];
     const linkWidth = t => ['interpolate', ['linear'], ['zoom'], 9, t * 2.4 / SLOT, 15, t];
     map.addLayer({ id: 'st-link-o', type: 'line', source: 'sp', minzoom: 10.5, filter: isLn,
-      layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#14201d', 'line-width': linkWidth(PILL_T) } });
+      layout: { 'line-cap': 'butt', 'line-join': 'round' }, paint: { 'line-color': '#14201d', 'line-width': linkWidth(LINK_T) } });
     map.addLayer({ id: 'st-pill-o', type: 'symbol', source: 'sp', minzoom: 10.5, filter: isPt,
       layout: pillLayout(['concat', 'stp-o-', ['to-string', ['get', 'k']]]) });
     map.addLayer({ id: 'st-link', type: 'line', source: 'sp', minzoom: 10.5, filter: isLn,
-      layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': ['case', planned, '#e9ecea', '#fff'], 'line-width': linkWidth(PILL_T - 2 * PILL_EDGE) } });
+      layout: { 'line-cap': 'butt', 'line-join': 'round' }, paint: { 'line-color': ['case', planned, '#e9ecea', '#fff'], 'line-width': linkWidth(LINK_T - 2 * PILL_EDGE) } });
     map.addLayer({ id: 'st-pill', type: 'symbol', source: 'sp', minzoom: 10.5, filter: isPt,
       layout: pillLayout(['concat', ['case', planned, 'stp-g-', 'stp-f-'], ['to-string', ['get', 'k']]]) });
     map.addLayer({ id: 'st-label', type: 'symbol', source: 'st', minzoom: 13,
