@@ -170,7 +170,7 @@
     const p = e.point, box = [[p.x - SNAP_PX, p.y - SNAP_PX], [p.x + SNAP_PX, p.y + SNAP_PX]];
     const u = map.queryRenderedFeatures(box, { layers: ['u-st'] })[0];
     if (u) return { id: u.properties.id };
-    const s = map.getLayer('st') ? map.queryRenderedFeatures(box, { layers: ['st'] })[0] : null;
+    const s = map.getLayer('st') ? map.queryRenderedFeatures(box, { layers: ['st-pill', 'st'].filter(id => map.getLayer(id)) })[0] : null;
     if (s) {
       const [lon, lat] = s.geometry.coordinates.map(v => +v.toFixed(5));
       const hit = Object.entries(plan.stations).find(([, x]) => x.ex && x.name === s.properties.name && Math.abs(x.lon - lon) < 2e-4 && Math.abs(x.lat - lat) < 2e-4);

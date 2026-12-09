@@ -5,7 +5,7 @@
   'use strict';
 
   const { OVERPASS, MODES, M, STATUS, buildQuery, processData } = window.GPTSNet;
-  const CACHE_VERSION = 2;
+  const CACHE_VERSION = 3;
 
   const $ = id => document.getElementById(id);
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -119,9 +119,34 @@
   const planned = ['in', ['coalesce', ['get', 'status'], ''], PLANNED];
   const statusText = s => STATUS[s] ? ' · ' + STATUS[s] : '';
 
+  // Interchange pills (see stationPills in network.js). Drawn as images at the
+  // size for zoom 15, where neighbouring lines are SLOT px apart, and scaled
+  // with the zoom exactly like the line offsets above, so they keep covering
+  // every line. Outlines go in one layer and fills in the next, so pills that
+  // overlap (lines crossing) merge into one shape.
+  const SLOT = 6.5, PILL_T = 14, PILL_EDGE = 2.5, PILL_MAX = 24;
+  const pillSize = ['interpolate', ['linear'], ['zoom'], 9, 2.4 / SLOT, 15, 1];
+  const pillOffset = ['match', ['get', 'c2'], ...Array.from({ length: 97 }, (_, i) => [i - 48, ['literal', [(i - 48) * SLOT / 2, 0]]]).flat(), ['literal', [0, 0]]];
+  function pillImage(k, inset, color) {
+    const r = 2, w = (k * SLOT + PILL_T) * r, h = PILL_T * r;
+    const c = document.createElement('canvas'); c.width = Math.ceil(w); c.height = h;
+    const g = c.getContext('2d');
+    const i = inset * r, rad = (h - 2 * i) / 2;
+    g.fillStyle = color;
+    g.beginPath(); g.roundRect(i, i, w - 2 * i, h - 2 * i, rad); g.fill();
+    return { image: g.getImageData(0, 0, c.width, c.height), pixelRatio: r };
+  }
+
   mapReady.then(() => {
     map.addSource('net', { type: 'geojson', data: empty });
     map.addSource('st', { type: 'geojson', data: empty });
+    map.addSource('sp', { type: 'geojson', data: empty });
+    for (let k = 0; k <= PILL_MAX; k++) {
+      for (const [name, inset, color] of [['stp-o-', 0, '#14201d'], ['stp-f-', PILL_EDGE, '#fff'], ['stp-g-', PILL_EDGE, '#e9ecea']]) {
+        const { image, pixelRatio } = pillImage(k, inset, color);
+        map.addImage(name + k, image, { pixelRatio });
+      }
+    }
     const sortKey = ['match', ['get', 'mode'], ...MODES.flatMap(m => [m.id, m.sort]), 0];
     // Planned and under-construction lines: striped (dashed).
     map.addLayer({ id: 'lines-plan', type: 'line', source: 'net', filter: planned,
@@ -138,11 +163,17 @@
       paint: { 'circle-color': ['case', planned, '#e9ecea', '#fff'], 'circle-stroke-color': ['get', 'color'], 'circle-stroke-opacity': ['case', planned, 0.75, 1],
         'circle-radius': ['interpolate', ['linear'], ['zoom'], 11, ['case', ['==', ['get', 'big'], 1], 3, 2], 16, ['case', ['==', ['get', 'big'], 1], 7, 5]],
         'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 11, 1.2, 16, 2.5] } });
+    const pillLayout = img => ({ 'icon-image': img, 'icon-size': pillSize, 'icon-rotate': ['get', 'b'], 'icon-offset': pillOffset,
+      'icon-rotation-alignment': 'map', 'icon-pitch-alignment': 'map', 'icon-allow-overlap': true, 'icon-ignore-placement': true });
+    map.addLayer({ id: 'st-pill-o', type: 'symbol', source: 'sp', minzoom: 10.5,
+      layout: pillLayout(['concat', 'stp-o-', ['to-string', ['get', 'k']]]), paint: { 'icon-opacity': ['case', planned, 0.75, 1] } });
+    map.addLayer({ id: 'st-pill', type: 'symbol', source: 'sp', minzoom: 10.5,
+      layout: pillLayout(['concat', ['case', planned, 'stp-g-', 'stp-f-'], ['to-string', ['get', 'k']]]) });
     map.addLayer({ id: 'st-label', type: 'symbol', source: 'st', minzoom: 13,
       layout: { 'text-field': ['get', 'name'], 'text-font': ['Noto Sans Regular'], 'text-size': 12, 'text-offset': [0, 1.1], 'text-anchor': 'top', 'text-optional': true },
       paint: { 'text-color': '#14201d', 'text-halo-color': '#fff', 'text-halo-width': 1.5 } });
 
-    for (const id of ['lines', 'lines-plan', 'lines-hl', 'st']) {
+    for (const id of ['lines', 'lines-plan', 'lines-hl', 'st', 'st-pill']) {
       map.on('mouseenter', id, () => { if (!(editor() && editor().drawing)) map.getCanvas().style.cursor = 'pointer'; });
       map.on('mouseleave', id, () => { if (!(editor() && editor().drawing)) map.getCanvas().style.cursor = ''; });
     }
@@ -150,7 +181,7 @@
       if (editor() && editor().onMapClick(e)) return;
       const pad = 6;
       const box = [[e.point.x - pad, e.point.y - pad], [e.point.x + pad, e.point.y + pad]];
-      const st = map.queryRenderedFeatures(box, { layers: ['st'] })[0];
+      const st = map.queryRenderedFeatures(box, { layers: ['st-pill', 'st'] })[0];
       let html = '';
       if (st) {
         const p = st.properties;
@@ -206,7 +237,11 @@
     const modes = ['in', ['get', 'mode'], ['literal', [...state.on]]];
     map.setFilter('lines', ['all', modes, ['!', planned]]);
     map.setFilter('lines-plan', ['all', modes, planned]);
-    map.setFilter('st', modes);
+    // Interchanges are drawn as pills, the others as circles.
+    map.setFilter('st', ['all', modes, ['!=', ['get', 'pill'], 1]]);
+    const anyMode = ['any', ...[...state.on].map(m => ['in', m, ['get', 'modes']])];
+    map.setFilter('st-pill-o', anyMode);
+    map.setFilter('st-pill', anyMode);
     map.setFilter('st-label', modes);
     map.setFilter('lines-hl', ['==', ['get', 'key'], state.sel || '']);
     map.setPaintProperty('lines', 'line-opacity', state.sel ? 0.2 : 0.95);
@@ -220,7 +255,10 @@
     state.data = d; state.sel = null;
     await mapReady;
     map.getSource('net').setData(d.net);
+    // Files built before interchange pills existed have none: those keep circles.
+    if (!d.sp) for (const f of d.st.features) delete f.properties.pill;
     map.getSource('st').setData(d.st);
+    map.getSource('sp').setData(d.sp || empty);
     renderModes(); renderList(); applyFilter();
     if (window.GPTSSim) window.GPTSSim.update();  // existing stations: who already lives near one
   }

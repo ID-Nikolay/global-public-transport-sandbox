@@ -223,6 +223,84 @@ out;`;
     return Math.hypot(ax + t * dx, ay + t * dy);
   }
 
+  // Nearest point on segment a-b to p (all [lon, lat]): distance in metres,
+  // the point itself and the segment's compass bearing (0 = north, clockwise).
+  function nearestOnSeg(p, a, b) {
+    const k = Math.cos(p[1] * Math.PI / 180) * 111320, m = 111320;
+    const ax = (a[0] - p[0]) * k, ay = (a[1] - p[1]) * m, bx = (b[0] - p[0]) * k, by = (b[1] - p[1]) * m;
+    const dx = bx - ax, dy = by - ay, l = dx * dx + dy * dy;
+    const t = l ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / l)) : 0;
+    return { d: Math.hypot(ax + t * dx, ay + t * dy), at: [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])], b: Math.atan2(dx, dy) * 180 / Math.PI };
+  }
+
+  // Interchange stations (two or more lines stopping) are drawn as pills that
+  // lie across every line they serve, turned to the direction of the track.
+  // One pill per direction: where lines cross, the pills overlap into one shape.
+  // A pill is: k = number of slot steps it spans, c2 = 2 × its centre slot
+  // (the same "off" slots the lines use), b = bearing of the track.
+  function stationPills(wayGeo, wayLines, waySlots, lines, stopLines) {
+    const CELL = 0.002, cell = (x, y) => Math.floor(x / CELL) + ':' + Math.floor(y / CELL);
+    const index = new Map(); // grid cell -> Set(way id)
+    for (const [wid, parts] of wayGeo) for (const s of parts) for (let i = 1; i < s.length; i++) {
+      const [a, b] = [s[i - 1], s[i]];
+      for (let x = Math.floor(Math.min(a[0], b[0]) / CELL); x <= Math.floor(Math.max(a[0], b[0]) / CELL); x++)
+        for (let y = Math.floor(Math.min(a[1], b[1]) / CELL); y <= Math.floor(Math.max(a[1], b[1]) / CELL); y++) {
+          const c = x + ':' + y;
+          if (!index.has(c)) index.set(c, new Set());
+          index.get(c).add(wid);
+        }
+    }
+    const served = key => lines.has(key) && lines.get(key).mode !== 'regional';
+    const axial = (a, b) => { const d = Math.abs(((a - b) % 360 + 360) % 360); return d > 180 ? 360 - d : d; };
+    return stops => {
+      const keys = new Set();
+      for (const n of stops) for (const k of stopLines.get(n.id) || []) if (served(k)) keys.add(k);
+      if (keys.size < 2) return [];
+      // where each line's track passes each stop position
+      const hits = [];
+      for (const n of stops) {
+        const p = [n.lon, n.lat];
+        const near = new Set();
+        const cx = Math.floor(p[0] / CELL), cy = Math.floor(p[1] / CELL);
+        for (let x = cx - 1; x <= cx + 1; x++) for (let y = cy - 1; y <= cy + 1; y++) for (const w of index.get(x + ':' + y) || []) near.add(w);
+        for (const key of stopLines.get(n.id) || []) {
+          if (!served(key)) continue;
+          let best = null;
+          for (const wid of near) {
+            if (!wayLines.get(wid).has(key)) continue;
+            for (const s of wayGeo.get(wid)) for (let i = 1; i < s.length; i++) {
+              const r = nearestOnSeg(p, s[i - 1], s[i]);
+              if (!best || r.d < best.d) best = { ...r, wid };
+            }
+          }
+          if (best && best.d < 60) hits.push({ ...best, off: waySlots.get(best.wid).get(key) });
+        }
+      }
+      // group by direction and place
+      const groups = [];
+      for (const h of hits) {
+        const g = groups.find(g => {
+          if (axial(h.b, g.b) > 30 && axial(h.b, g.b + 180) > 30) return false;
+          const k = Math.cos(h.at[1] * Math.PI / 180) * 111320;
+          const ex = (h.at[0] - g.at[0]) * k, ey = (h.at[1] - g.at[1]) * 111320;
+          const r = g.b * Math.PI / 180, along = ex * Math.sin(r) + ey * Math.cos(r), across = ex * Math.cos(r) - ey * Math.sin(r);
+          return Math.abs(along) < 80 && Math.abs(across) < 15;
+        });
+        if (!g) { groups.push({ b: h.b, at: h.at, sx: h.at[0], sy: h.at[1], n: 1, lo: h.off, hi: h.off }); continue; }
+        // a track drawn the other way round has its slots mirrored
+        const off = axial(h.b, g.b) > 90 ? -h.off : h.off;
+        g.lo = Math.min(g.lo, off); g.hi = Math.max(g.hi, off);
+        g.sx += h.at[0]; g.sy += h.at[1]; g.n++;
+      }
+      return groups.map(g => ({
+        at: [+(g.sx / g.n).toFixed(6), +(g.sy / g.n).toFixed(6)],
+        b: Math.round(((g.b % 360) + 360) % 360),
+        k: Math.min(24, Math.round(g.hi - g.lo)),
+        c2: Math.max(-48, Math.min(48, Math.round(g.lo + g.hi)))
+      }));
+    };
+  }
+
   // opts.sbahnTracks: names of construction / planned tracks that belong to the
   // S-Bahn (set per city in cities.js), e.g. ['Verbindungsbahn'] in Vienna.
   function processData(json, opts) {
@@ -230,6 +308,7 @@ out;`;
     const sbahnTrack = new RegExp('S-Bahn|Stammstrecke' + (opts.sbahnTracks || []).map(n => '|' + n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join(''), 'i');
     const stopless = new Set();       // planned lines without stops of their own
     const stopModes = new Map();   // node id -> Set(mode)
+    const stopLines = new Map();   // node id -> Set(line key)
     const stopActive = new Set();  // node ids served by a line in service
     const stopPlan = new Map();    // node id -> status of the planned line serving it
     const lines = new Map();       // key -> line info
@@ -270,6 +349,8 @@ out;`;
         } else if (m.type === 'node' && /^stop/.test(m.role || '')) {
           if (!stopModes.has(m.ref)) stopModes.set(m.ref, new Set());
           stopModes.get(m.ref).add(mode);
+          if (!stopLines.has(m.ref)) stopLines.set(m.ref, new Set());
+          stopLines.get(m.ref).add(key);
           if (!isPlanned(info.status)) stopActive.add(m.ref);
           else if (stopPlan.get(m.ref) !== 'construction') stopPlan.set(m.ref, info.status);
         }
@@ -308,6 +389,7 @@ out;`;
     orientWays(wayGeo);
     const rank = new Map(bundleOrder(lines, wayLines).map((k, i) => [k, i]));
     const groups = new Map(); // key|off -> parts
+    const waySlots = new Map(); // way id -> Map(line key -> off)
     for (const [wid, keys] of wayLines) {
       const ks = [...keys].sort((a, b) => rank.get(a) - rank.get(b));
       const parts = wayGeo.get(wid);
@@ -316,6 +398,7 @@ out;`;
       const main = ks.filter(k => lines.get(k).mode !== 'regional'), reg = ks.filter(k => lines.get(k).mode === 'regional');
       const slot = new Map(main.map((k, i) => [k, i - (main.length - 1) / 2]));
       reg.forEach((k, i) => slot.set(k, main.length ? (main.length - 1) / 2 + 1 + i : i - (reg.length - 1) / 2));
+      waySlots.set(wid, slot);
       ks.forEach(k => {
         const off = slot.get(k);
         const g = k + '\u0000' + off;
@@ -341,7 +424,7 @@ out;`;
       if (!byName.has(name)) byName.set(name, []);
       const list = byName.get(name);
       let c = list.find(c => Math.abs(c.y / c.k - lat) < 0.004 && Math.abs(c.x / c.k - lon) < 0.006);
-      if (!c) { c = { x: 0, y: 0, k: 0, modes: new Set(), active: false, plan: '' }; list.push(c); }
+      if (!c) { c = { x: 0, y: 0, k: 0, modes: new Set(), active: false, plan: '', stops: [] }; list.push(c); }
       c.x += lon; c.y += lat; c.k++;
       modes.forEach(m => c.modes.add(m));
       return c;
@@ -351,6 +434,7 @@ out;`;
       const modes = stopModes.get(n.id);
       if (modes) {
         const c = addStop(n.tags.name, n.lat, n.lon, modes);
+        c.stops.push(n);
         if (stopActive.has(n.id)) c.active = true;
         else if (c.plan !== 'construction') c.plan = stopPlan.get(n.id) || 'construction';
         continue;
@@ -379,13 +463,18 @@ out;`;
         }
       }
     }
-    const stations = [];
+    const stations = [], pills = [];
+    const pillsOf = stationPills(wayGeo, wayLines, waySlots, lines, stopLines);
     for (const [name, list] of byName) for (const c of list) {
       const ms = [...c.modes].sort((a, b) => M[b].sort - M[a].sort);
       const status = c.active ? '' : (c.plan || 'construction');
-      stations.push({ type: 'Feature', properties: { name, mode: ms[0], color: M[ms[0]].color, modes: ms.join(','), status, big: ms.length > 1 || ms[0] === 'sbahn' || ms[0] === 'metro' ? 1 : 0 }, geometry: { type: 'Point', coordinates: [+(c.x / c.k).toFixed(5), +(c.y / c.k).toFixed(5)] } });
+      const ps = pillsOf(c.stops);
+      const props = { name, mode: ms[0], color: M[ms[0]].color, modes: ms.join(','), status, big: ms.length > 1 || ms[0] === 'sbahn' || ms[0] === 'metro' ? 1 : 0 };
+      if (ps.length) props.pill = 1;
+      stations.push({ type: 'Feature', properties: props, geometry: { type: 'Point', coordinates: [+(c.x / c.k).toFixed(5), +(c.y / c.k).toFixed(5)] } });
+      for (const p of ps) pills.push({ type: 'Feature', properties: { name, modes: props.modes, status, k: p.k, c2: p.c2, b: p.b }, geometry: { type: 'Point', coordinates: p.at } });
     }
-    return { net: { type: 'FeatureCollection', features }, st: { type: 'FeatureCollection', features: stations }, lines: [...lines.values()] };
+    return { net: { type: 'FeatureCollection', features }, st: { type: 'FeatureCollection', features: stations }, sp: { type: 'FeatureCollection', features: pills }, lines: [...lines.values()] };
   }
 
   root.GPTSNet = { OVERPASS, MODES, M, STATUS, isPlanned, classify, routeInfo, plannedWay, plannedStation, buildQuery, processData };
