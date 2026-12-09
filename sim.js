@@ -251,7 +251,7 @@ if (typeof document !== 'undefined' && window.GPTSApp) {
     requestAnimationFrame(() => { queued = false; run(); });
   }
   function run() {
-    const ed = E(); if (!ed) return;
+    const ed = E(); if (!ed || !ed.plan) return;  // editor.js missing or out of date
     refreshExisting();
     const plan = ed.plan;
     res = C.simulate(plan, { pop, cov, existing, country, city: place });
