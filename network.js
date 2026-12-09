@@ -214,8 +214,38 @@ out;`;
       return out;
     };
     const lenOf = parts => parts.reduce((a, s) => { for (let i = 1; i < s.length; i++) { const p = toXY(s[i - 1]), q = toXY(s[i]); a += Math.hypot(q[0] - p[0], q[1] - p[1]); } return a; }, 0);
-    const order = [...wayGeo.keys()].map(id => ({ id, n: wayLines.get(id).size, len: lenOf(wayGeo.get(id)) }))
-      .sort((a, b) => b.n - a.n || b.len - a.len || (a.id < b.id ? -1 : 1));
+    // Tracks that continue straight into each other with the same lines form a
+    // run; the longest runs are kept first, so a line stays on one track
+    // instead of jumping from one to the other along the way.
+    const sig = id => [...wayLines.get(id)].sort().join('\u0001');
+    const ends = new Map(); // point -> [{id, dir}] dir = outward direction at that end
+    for (const [id, parts] of wayGeo) {
+      const f = parts[0], l = parts[parts.length - 1];
+      if (f.length < 2 || l.length < 2) continue;
+      const out = (p, q) => { const a = toXY(p), b = toXY(q); return Math.atan2(a[1] - b[1], a[0] - b[0]) * 180 / Math.PI; };
+      for (const [p, dir] of [[f[0], out(f[0], f[1])], [l[l.length - 1], out(l[l.length - 1], l[l.length - 2])]]) {
+        const k = ptKey(p);
+        if (!ends.has(k)) ends.set(k, []);
+        ends.get(k).push({ id, dir });
+      }
+    }
+    const up = new Map(), find = x => { while (up.has(x) && up.get(x) !== x) x = up.get(x); return x; };
+    for (const list of ends.values()) {
+      const best = e => {
+        let b = null, bd = 30;
+        for (const o of list) {
+          if (o === e || o.id === e.id || sig(o.id) !== sig(e.id)) continue;
+          const d = 180 - Math.abs(((o.dir - e.dir) % 360 + 540) % 360 - 180); // 0 = straight on
+          if (d < bd) { bd = d; b = o; }
+        }
+        return b;
+      };
+      for (const e of list) { const b = best(e); if (b && best(b) === e) up.set(find(e.id), find(b.id)); }
+    }
+    const runLen = new Map(), len = new Map();
+    for (const id of wayGeo.keys()) { const l = lenOf(wayGeo.get(id)); len.set(id, l); runLen.set(find(id), (runLen.get(find(id)) || 0) + l); }
+    const order = [...wayGeo.keys()].map(id => ({ id, n: wayLines.get(id).size, run: runLen.get(find(id)), r: find(id), len: len.get(id) }))
+      .sort((a, b) => b.n - a.n || b.run - a.run || (a.r < b.r ? -1 : a.r > b.r ? 1 : 0) || b.len - a.len || (a.id < b.id ? -1 : 1));
     let piece = 0;
     for (const { id } of order) {
       const keys = wayLines.get(id), parts = wayGeo.get(id);
