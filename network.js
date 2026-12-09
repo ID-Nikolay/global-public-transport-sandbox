@@ -236,6 +236,7 @@ out;`;
   // Interchange stations (two or more lines stopping) are drawn as pills that
   // lie across every line they serve, turned to the direction of the track.
   // One pill per track; connectors join the pills of a station into one shape.
+  // Pills of tracks side by side are placed level with each other.
   // A pill is: k = number of slot steps it spans, c2 = 2 × its centre slot
   // (the same "off" slots the lines use), b = bearing of the track.
   function stationPills(wayGeo, wayLines, waySlots, lines, stopLines) {
@@ -273,47 +274,71 @@ out;`;
               if (!best || r.d < best.d) best = { ...r, wid };
             }
           }
-          if (best && best.d < 60) hits.push({ ...best, off: waySlots.get(best.wid).get(key) });
+          if (best && best.d < 60) hits.push({ ...best, key });
         }
       }
       if (!hits.length) return null;
-      // Hits on the same track (same direction, a few metres across) form one pill.
+      // Hits in the same direction close together form one group: the lines of a
+      // street or corridor, which may run on several tracks side by side.
+      const across = (p, q, b) => { // metres [along, across] from q to p, for bearing b
+        const k = Math.cos(q[1] * Math.PI / 180) * 111320, ex = (p[0] - q[0]) * k, ey = (p[1] - q[1]) * 111320, r = b * Math.PI / 180;
+        return [ex * Math.sin(r) + ey * Math.cos(r), ex * Math.cos(r) - ey * Math.sin(r)];
+      };
+      const parallel = (a, b) => axial(a, b) < 30 || axial(a, b + 180) < 30;
       const groups = [];
       for (const h of hits) {
         const g = groups.find(g => {
           const f = g.hits[0];
-          if (axial(h.b, f.b) > 30 && axial(h.b, f.b + 180) > 30) return false;
-          const k = Math.cos(h.at[1] * Math.PI / 180) * 111320;
-          const ex = (h.at[0] - f.at[0]) * k, ey = (h.at[1] - f.at[1]) * 111320;
-          const r = f.b * Math.PI / 180, along = ex * Math.sin(r) + ey * Math.cos(r), across = ex * Math.cos(r) - ey * Math.sin(r);
-          return Math.abs(along) < 120 && Math.abs(across) < 6;
+          if (!parallel(h.b, f.b)) return false;
+          const [al, ac] = across(h.at, f.at, f.b);
+          return Math.abs(al) < 120 && Math.abs(ac) < 30;
         });
         if (g) g.hits.push(h); else groups.push({ hits: [h] });
       }
-      // Pills slide along their track towards the middle of the station, so the
-      // pills of tracks side by side (e.g. one per direction) line up.
       const mid = [hits.reduce((a, h) => a + h.at[0], 0) / hits.length, hits.reduce((a, h) => a + h.at[1], 0) / hits.length];
-      const pills = groups.map(g => {
-        const f = g.hits[0];
+      const waysNear = p => {
+        const out = new Set(), cx = Math.floor(p[0] / CELL), cy = Math.floor(p[1] / CELL);
+        for (let x = cx - 1; x <= cx + 1; x++) for (let y = cy - 1; y <= cy + 1; y++) for (const w of index.get(x + ':' + y) || []) out.add(w);
+        return out;
+      };
+      const nearestOnWay = (wid, p) => {
         let best = null;
-        for (const s of wayGeo.get(f.wid)) for (let i = 1; i < s.length; i++) {
-          const r = nearestOnSeg(mid, s[i - 1], s[i]);
-          if (!best || r.d < best.d) best = r;
-        }
+        for (const s of wayGeo.get(wid)) for (let i = 1; i < s.length; i++) { const r = nearestOnSeg(p, s[i - 1], s[i]); if (!best || r.d < best.d) best = r; }
+        return best;
+      };
+      const pills = [];
+      for (const g of groups) {
+        const f = g.hits[0], gkeys = new Set(g.hits.map(h => h.key));
         const stopAt = [g.hits.reduce((a, h) => a + h.at[0], 0) / g.hits.length, g.hits.reduce((a, h) => a + h.at[1], 0) / g.hits.length];
-        const pos = best && nearestOnSeg(best.at, stopAt, stopAt).d < 70 ? best : { at: stopAt, b: f.b };
-        let lo = Infinity, hi = -Infinity;
-        for (const h of g.hits) {
-          const off = axial(h.b, pos.b) > 90 ? -h.off : h.off; // a track drawn the other way round has its slots mirrored
-          lo = Math.min(lo, off); hi = Math.max(hi, off);
+        // the group's tracks near the stops
+        const tracks = [...waysNear(stopAt)].filter(w => [...wayLines.get(w)].some(k => gkeys.has(k)));
+        // anchor: the point on those tracks closest to the middle of the station,
+        // slid at most 70 m from where the trains stop
+        let anchor = null;
+        for (const w of tracks) {
+          const r = nearestOnWay(w, mid);
+          if (!r || !parallel(r.b, f.b) || nearestOnSeg(r.at, stopAt, stopAt).d > 70) continue;
+          if (!anchor || r.d < anchor.d) anchor = r;
         }
-        return {
-          at: [+pos.at[0].toFixed(6), +pos.at[1].toFixed(6)],
-          b: Math.round(((pos.b % 360) + 360) % 360),
-          k: Math.min(24, Math.round(hi - lo)),
-          c2: Math.max(-48, Math.min(48, Math.round(lo + hi)))
-        };
-      });
+        if (!anchor) anchor = { at: stopAt, b: f.b };
+        // one pill on every track of the group that passes the anchor
+        const here = [];
+        for (const w of tracks) {
+          const r = nearestOnWay(w, anchor.at);
+          if (!r || !parallel(r.b, anchor.b) || r.d > 30) continue;
+          if (here.some(q => nearestOnSeg(q.at, r.at, r.at).d < 2)) continue; // same track, next piece of it
+          let lo = Infinity, hi = -Infinity;
+          for (const [k, off] of waySlots.get(w)) if (gkeys.has(k)) { lo = Math.min(lo, off); hi = Math.max(hi, off); }
+          here.push({ at: r.at, b: r.b, lo, hi });
+        }
+        for (const q of here) pills.push({
+          at: [+q.at[0].toFixed(6), +q.at[1].toFixed(6)],
+          b: Math.round(((q.b % 360) + 360) % 360),
+          k: Math.min(24, Math.round(q.hi - q.lo)),
+          c2: Math.max(-48, Math.min(48, Math.round(q.lo + q.hi)))
+        });
+      }
+      if (!pills.length) return null;
       // Connectors join all pills of the station into one shape (shortest links first).
       const links = [], dist = (a, b) => nearestOnSeg(a.at, b.at, b.at).d;
       const inTree = new Set([0]);
