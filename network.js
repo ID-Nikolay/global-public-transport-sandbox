@@ -235,7 +235,7 @@ out;`;
 
   // Interchange stations (two or more lines stopping) are drawn as pills that
   // lie across every line they serve, turned to the direction of the track.
-  // One pill per direction: where lines cross, the pills overlap into one shape.
+  // One pill per track; connectors join the pills of a station into one shape.
   // A pill is: k = number of slot steps it spans, c2 = 2 × its centre slot
   // (the same "off" slots the lines use), b = bearing of the track.
   function stationPills(wayGeo, wayLines, waySlots, lines, stopLines) {
@@ -255,7 +255,7 @@ out;`;
     return stops => {
       const keys = new Set();
       for (const n of stops) for (const k of stopLines.get(n.id) || []) if (served(k)) keys.add(k);
-      if (keys.size < 2) return [];
+      if (keys.size < 2) return null;
       // where each line's track passes each stop position
       const hits = [];
       for (const n of stops) {
@@ -276,28 +276,54 @@ out;`;
           if (best && best.d < 60) hits.push({ ...best, off: waySlots.get(best.wid).get(key) });
         }
       }
-      // group by direction and place
+      if (!hits.length) return null;
+      // Hits on the same track (same direction, a few metres across) form one pill.
       const groups = [];
       for (const h of hits) {
         const g = groups.find(g => {
-          if (axial(h.b, g.b) > 30 && axial(h.b, g.b + 180) > 30) return false;
+          const f = g.hits[0];
+          if (axial(h.b, f.b) > 30 && axial(h.b, f.b + 180) > 30) return false;
           const k = Math.cos(h.at[1] * Math.PI / 180) * 111320;
-          const ex = (h.at[0] - g.at[0]) * k, ey = (h.at[1] - g.at[1]) * 111320;
-          const r = g.b * Math.PI / 180, along = ex * Math.sin(r) + ey * Math.cos(r), across = ex * Math.cos(r) - ey * Math.sin(r);
-          return Math.abs(along) < 80 && Math.abs(across) < 15;
+          const ex = (h.at[0] - f.at[0]) * k, ey = (h.at[1] - f.at[1]) * 111320;
+          const r = f.b * Math.PI / 180, along = ex * Math.sin(r) + ey * Math.cos(r), across = ex * Math.cos(r) - ey * Math.sin(r);
+          return Math.abs(along) < 120 && Math.abs(across) < 6;
         });
-        if (!g) { groups.push({ b: h.b, at: h.at, sx: h.at[0], sy: h.at[1], n: 1, lo: h.off, hi: h.off }); continue; }
-        // a track drawn the other way round has its slots mirrored
-        const off = axial(h.b, g.b) > 90 ? -h.off : h.off;
-        g.lo = Math.min(g.lo, off); g.hi = Math.max(g.hi, off);
-        g.sx += h.at[0]; g.sy += h.at[1]; g.n++;
+        if (g) g.hits.push(h); else groups.push({ hits: [h] });
       }
-      return groups.map(g => ({
-        at: [+(g.sx / g.n).toFixed(6), +(g.sy / g.n).toFixed(6)],
-        b: Math.round(((g.b % 360) + 360) % 360),
-        k: Math.min(24, Math.round(g.hi - g.lo)),
-        c2: Math.max(-48, Math.min(48, Math.round(g.lo + g.hi)))
-      }));
+      // Pills slide along their track towards the middle of the station, so the
+      // pills of tracks side by side (e.g. one per direction) line up.
+      const mid = [hits.reduce((a, h) => a + h.at[0], 0) / hits.length, hits.reduce((a, h) => a + h.at[1], 0) / hits.length];
+      const pills = groups.map(g => {
+        const f = g.hits[0];
+        let best = null;
+        for (const s of wayGeo.get(f.wid)) for (let i = 1; i < s.length; i++) {
+          const r = nearestOnSeg(mid, s[i - 1], s[i]);
+          if (!best || r.d < best.d) best = r;
+        }
+        const stopAt = [g.hits.reduce((a, h) => a + h.at[0], 0) / g.hits.length, g.hits.reduce((a, h) => a + h.at[1], 0) / g.hits.length];
+        const pos = best && nearestOnSeg(best.at, stopAt, stopAt).d < 70 ? best : { at: stopAt, b: f.b };
+        let lo = Infinity, hi = -Infinity;
+        for (const h of g.hits) {
+          const off = axial(h.b, pos.b) > 90 ? -h.off : h.off; // a track drawn the other way round has its slots mirrored
+          lo = Math.min(lo, off); hi = Math.max(hi, off);
+        }
+        return {
+          at: [+pos.at[0].toFixed(6), +pos.at[1].toFixed(6)],
+          b: Math.round(((pos.b % 360) + 360) % 360),
+          k: Math.min(24, Math.round(hi - lo)),
+          c2: Math.max(-48, Math.min(48, Math.round(lo + hi)))
+        };
+      });
+      // Connectors join all pills of the station into one shape (shortest links first).
+      const links = [], dist = (a, b) => nearestOnSeg(a.at, b.at, b.at).d;
+      const inTree = new Set([0]);
+      while (inTree.size < pills.length) {
+        let bi = -1, bj = -1, bd = Infinity;
+        for (const i of inTree) for (let j = 0; j < pills.length; j++) if (!inTree.has(j)) { const d = dist(pills[i], pills[j]); if (d < bd) { bd = d; bi = i; bj = j; } }
+        inTree.add(bj);
+        if (bd > 0.5 && bd < 350) links.push([pills[bi].at, pills[bj].at]);
+      }
+      return { pills, links };
     };
   }
 
@@ -470,9 +496,11 @@ out;`;
       const status = c.active ? '' : (c.plan || 'construction');
       const ps = pillsOf(c.stops);
       const props = { name, mode: ms[0], color: M[ms[0]].color, modes: ms.join(','), status, big: ms.length > 1 || ms[0] === 'sbahn' || ms[0] === 'metro' ? 1 : 0 };
-      if (ps.length) props.pill = 1;
+      if (ps) props.pill = 1;
       stations.push({ type: 'Feature', properties: props, geometry: { type: 'Point', coordinates: [+(c.x / c.k).toFixed(5), +(c.y / c.k).toFixed(5)] } });
-      for (const p of ps) pills.push({ type: 'Feature', properties: { name, modes: props.modes, status, k: p.k, c2: p.c2, b: p.b }, geometry: { type: 'Point', coordinates: p.at } });
+      if (!ps) continue;
+      for (const p of ps.pills) pills.push({ type: 'Feature', properties: { name, modes: props.modes, status, k: p.k, c2: p.c2, b: p.b }, geometry: { type: 'Point', coordinates: p.at } });
+      for (const l of ps.links) pills.push({ type: 'Feature', properties: { name, modes: props.modes, status }, geometry: { type: 'LineString', coordinates: l } });
     }
     return { net: { type: 'FeatureCollection', features }, st: { type: 'FeatureCollection', features: stations }, sp: { type: 'FeatureCollection', features: pills }, lines: [...lines.values()] };
   }

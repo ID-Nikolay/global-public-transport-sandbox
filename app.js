@@ -124,7 +124,7 @@
   // with the zoom exactly like the line offsets above, so they keep covering
   // every line. Outlines go in one layer and fills in the next, so pills that
   // overlap (lines crossing) merge into one shape.
-  const SLOT = 6.5, PILL_T = 14, PILL_EDGE = 2.5, PILL_MAX = 24;
+  const SLOT = 6.5, PILL_T = 16, PILL_EDGE = 2.5, PILL_MAX = 24;
   const pillSize = ['interpolate', ['linear'], ['zoom'], 9, 2.4 / SLOT, 15, 1];
   const pillOffset = ['match', ['get', 'c2'], ...Array.from({ length: 97 }, (_, i) => [i - 48, ['literal', [(i - 48) * SLOT / 2, 0]]]).flat(), ['literal', [0, 0]]];
   function pillImage(k, inset, color) {
@@ -165,15 +165,21 @@
         'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 11, 1.2, 16, 2.5] } });
     const pillLayout = img => ({ 'icon-image': img, 'icon-size': pillSize, 'icon-rotate': ['get', 'b'], 'icon-offset': pillOffset,
       'icon-rotation-alignment': 'map', 'icon-pitch-alignment': 'map', 'icon-allow-overlap': true, 'icon-ignore-placement': true });
-    map.addLayer({ id: 'st-pill-o', type: 'symbol', source: 'sp', minzoom: 10.5,
-      layout: pillLayout(['concat', 'stp-o-', ['to-string', ['get', 'k']]]), paint: { 'icon-opacity': ['case', planned, 0.75, 1] } });
-    map.addLayer({ id: 'st-pill', type: 'symbol', source: 'sp', minzoom: 10.5,
+    const isPt = ['==', ['geometry-type'], 'Point'], isLn = ['==', ['geometry-type'], 'LineString'];
+    const linkWidth = t => ['interpolate', ['linear'], ['zoom'], 9, t * 2.4 / SLOT, 15, t];
+    map.addLayer({ id: 'st-link-o', type: 'line', source: 'sp', minzoom: 10.5, filter: isLn,
+      layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#14201d', 'line-width': linkWidth(PILL_T) } });
+    map.addLayer({ id: 'st-pill-o', type: 'symbol', source: 'sp', minzoom: 10.5, filter: isPt,
+      layout: pillLayout(['concat', 'stp-o-', ['to-string', ['get', 'k']]]) });
+    map.addLayer({ id: 'st-link', type: 'line', source: 'sp', minzoom: 10.5, filter: isLn,
+      layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': ['case', planned, '#e9ecea', '#fff'], 'line-width': linkWidth(PILL_T - 2 * PILL_EDGE) } });
+    map.addLayer({ id: 'st-pill', type: 'symbol', source: 'sp', minzoom: 10.5, filter: isPt,
       layout: pillLayout(['concat', ['case', planned, 'stp-g-', 'stp-f-'], ['to-string', ['get', 'k']]]) });
     map.addLayer({ id: 'st-label', type: 'symbol', source: 'st', minzoom: 13,
       layout: { 'text-field': ['get', 'name'], 'text-font': ['Noto Sans Regular'], 'text-size': 12, 'text-offset': [0, 1.1], 'text-anchor': 'top', 'text-optional': true },
       paint: { 'text-color': '#14201d', 'text-halo-color': '#fff', 'text-halo-width': 1.5 } });
 
-    for (const id of ['lines', 'lines-plan', 'lines-hl', 'st', 'st-pill']) {
+    for (const id of ['lines', 'lines-plan', 'lines-hl', 'st', 'st-pill', 'st-link']) {
       map.on('mouseenter', id, () => { if (!(editor() && editor().drawing)) map.getCanvas().style.cursor = 'pointer'; });
       map.on('mouseleave', id, () => { if (!(editor() && editor().drawing)) map.getCanvas().style.cursor = ''; });
     }
@@ -181,7 +187,7 @@
       if (editor() && editor().onMapClick(e)) return;
       const pad = 6;
       const box = [[e.point.x - pad, e.point.y - pad], [e.point.x + pad, e.point.y + pad]];
-      const st = map.queryRenderedFeatures(box, { layers: ['st-pill', 'st'] })[0];
+      const st = map.queryRenderedFeatures(box, { layers: ['st-pill', 'st-link', 'st'] })[0];
       let html = '';
       if (st) {
         const p = st.properties;
@@ -240,8 +246,9 @@
     // Interchanges are drawn as pills, the others as circles.
     map.setFilter('st', ['all', modes, ['!=', ['get', 'pill'], 1]]);
     const anyMode = ['any', ...[...state.on].map(m => ['in', m, ['get', 'modes']])];
-    map.setFilter('st-pill-o', anyMode);
-    map.setFilter('st-pill', anyMode);
+    const isPt = ['==', ['geometry-type'], 'Point'];
+    for (const id of ['st-pill-o', 'st-pill']) map.setFilter(id, ['all', isPt, anyMode]);
+    for (const id of ['st-link-o', 'st-link']) map.setFilter(id, ['all', ['!', isPt], anyMode]);
     map.setFilter('st-label', modes);
     map.setFilter('lines-hl', ['==', ['get', 'key'], state.sel || '']);
     map.setPaintProperty('lines', 'line-opacity', state.sel ? 0.2 : 0.95);
