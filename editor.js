@@ -10,6 +10,7 @@
   const $ = id => document.getElementById(id);
   const PALETTE = ['#e4002b', '#0072bc', '#00a650', '#f7a600', '#8e44ad', '#ff6f59', '#00a3a6', '#a05a2c', '#e5007d', '#4d4d4d'];
   const SNAP_PX = 12;
+  const sim = () => window.GPTSSim;
 
   const emptyPlan = () => ({ v: 1, stations: {}, lines: [], next: 1 });
   let place = null;        // city id, or null for "current map view"
@@ -216,6 +217,7 @@
     const html = `<div class="pop upop">
       <label>Station name<input type="text" value="${esc(s.name)}" maxlength="60"${s.ex ? ' readonly title="Existing station"' : ''}></label>
       <div class="badges">${ls.map(l => badge(l.color, l.ref || '•')).join(' ')}</div>
+      ${sim() ? sim().stationHtml(id) : ''}
       <small>${s.ex ? 'Existing station. ' : 'Drag the station to move it. '}</small>
       <button type="button" class="danger">Remove from your plan</button></div>`;
     popup = new maplibregl.Popup({ maxWidth: '280px' }).setLngLat(lngLat).setHTML(html).addTo(map);
@@ -269,11 +271,12 @@
   function changed(structural) {
     save(); drawMap(); renderList(); updateHint();
     if (structural) renderCard(); else updateStats();
+    if (sim()) sim().update();
   }
 
   function renderList() {
     $('ulist').innerHTML = plan.lines.length
-      ? '<ul>' + plan.lines.map(l => `<li><button type="button" class="ln${l.id === active ? ' on' : ''}" data-u="${esc(l.id)}">${badge(l.color, l.ref || '•')}<span class="nm">${esc(l.name)}<small class="stat">${l.stops.length} stations · ${fmtKm(km(l))} km</small></span></button></li>`).join('') + '</ul>'
+      ? '<ul>' + plan.lines.map(l => `<li><button type="button" class="ln${l.id === active ? ' on' : ''}" data-u="${esc(l.id)}">${badge(l.color, l.ref || '•')}<span class="nm">${esc(l.name)}<small class="stat">${l.stops.length} stations · ${fmtKm(km(l))} km${sim() ? sim().listStats(l) : ''}</small></span></button></li>`).join('') + '</ul>'
       : '<p class="empty">No lines yet. Start a new line, or pick a line below and extend it.</p>';
     $('planTools').hidden = !plan.lines.length;
     $('sharedBar').hidden = !shared;
@@ -282,6 +285,8 @@
   function updateStats() {
     const l = cur(), el = $('ustats');
     if (l && el) el.textContent = `${l.stops.length} stations · ${fmtKm(km(l))} km`;
+    const sx = $('usim');
+    if (l && sx) sx.innerHTML = sim() ? sim().lineDetail(l) : '';
   }
 
   function renderCard() {
@@ -294,8 +299,10 @@
         <label>Label<input id="uRef" type="text" maxlength="6" value="${esc(l.ref)}"></label>
         <label>Colour<input id="uColor" type="color" value="${esc(l.color)}"></label>
         <label class="wide">Type<select id="uMode">${MODES.map(m => `<option value="${m.id}"${m.id === l.mode ? ' selected' : ''}>${esc(m.label)}</option>`).join('')}</select></label>
+        ${sim() ? `<label class="wide">Built as<select id="uBuild">${sim().buildOptions(l)}</select></label>` : ''}
       </div>
       <p id="ustats" class="ustats"></p>
+      <p id="usim" class="usim"></p>
       <div class="btns">
         <button type="button" id="uDraw" class="primary">${drawing ? 'Done adding stations' : 'Add stations'}</button>
         <button type="button" id="uUndo"${l.stops.length ? '' : ' disabled'}>Undo last</button>
@@ -306,7 +313,8 @@
     $('uName').addEventListener('input', e => { l.name = e.target.value || 'Line'; changed(false); });
     $('uRef').addEventListener('input', e => { l.ref = e.target.value.trim(); changed(false); });
     $('uColor').addEventListener('input', e => { l.color = e.target.value; changed(false); });
-    $('uMode').addEventListener('change', e => { l.mode = e.target.value; changed(false); });
+    $('uMode').addEventListener('change', e => { l.mode = e.target.value; changed(true); });
+    if ($('uBuild')) $('uBuild').addEventListener('change', e => { if (e.target.value) l.build = e.target.value; else delete l.build; changed(false); });
     $('uDraw').addEventListener('click', () => setDrawing(!drawing));
     $('uUndo').addEventListener('click', undo);
     $('uRev').addEventListener('click', () => { l.stops.reverse(); changed(true); });
@@ -348,6 +356,7 @@
       history.replaceState(null, '', location.pathname + (place ? '#' + place : ''));
     }
     drawMap(); renderList(); renderCard();
+    if (sim()) sim().setPlace(place);
   }
 
   function fitPlan() {
@@ -391,9 +400,15 @@
     const features = [];
     for (const l of plan.lines) {
       const ss = l.stops.map(id => plan.stations[id]).filter(Boolean);
-      if (ss.length > 1) features.push({ type: 'Feature', properties: { kind: 'line', name: l.name, ref: l.ref, mode: l.mode, colour: l.color, km: +km(l).toFixed(2), stations: ss.map(s => s.name) }, geometry: { type: 'LineString', coordinates: ss.map(s => [s.lon, s.lat]) } });
+      const r = sim() && sim().lineResult(l.id);
+      const extra = r ? { built_as: r.build, cost_eur_million: Math.round(r.cost), people_reached: Math.round(r.pop), people_newly_reached: Math.round(r.popNew), riders_per_day: Math.round(r.riders) } : {};
+      if (ss.length > 1) features.push({ type: 'Feature', properties: { kind: 'line', name: l.name, ref: l.ref, mode: l.mode, colour: l.color, km: +km(l).toFixed(2), stations: ss.map(s => s.name), ...extra }, geometry: { type: 'LineString', coordinates: ss.map(s => [s.lon, s.lat]) } });
     }
-    for (const s of Object.values(plan.stations)) features.push({ type: 'Feature', properties: { kind: 'station', name: s.name, existing: !!s.ex }, geometry: { type: 'Point', coordinates: [s.lon, s.lat] } });
+    for (const [id, s] of Object.entries(plan.stations)) {
+      const r = sim() && sim().stationResult(id);
+      const extra = r ? { people_within_walking_distance: Math.round(r.pop), people_newly_reached: Math.round(r.popNew), riders_per_day: Math.round(r.riders) } : {};
+      features.push({ type: 'Feature', properties: { kind: 'station', name: s.name, existing: !!s.ex, ...extra }, geometry: { type: 'Point', coordinates: [s.lon, s.lat] } });
+    }
     const blob = new Blob([JSON.stringify({ type: 'FeatureCollection', features }, null, 1)], { type: 'application/geo+json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob); a.download = 'plan-' + (place || 'map') + '.geojson';
@@ -403,17 +418,31 @@
 
   armed($('clearPlan'), 'Click again to clear', () => {
     plan = emptyPlan(); active = null; setDrawing(false); shared = false; save(); drawMap(); renderList(); renderCard(); setNote('');
+    if (sim()) sim().update();
   });
 
   $('keepShared').addEventListener('click', () => { shared = false; save(); renderList(); setNote('Saved as your plan.'); });
-  $('dropShared').addEventListener('click', () => { shared = false; plan = loadPlan(); active = null; setDrawing(false); drawMap(); renderList(); renderCard(); });
+  $('dropShared').addEventListener('click', () => { shared = false; plan = loadPlan(); active = null; setDrawing(false); drawMap(); renderList(); renderCard(); if (sim()) sim().update(); });
 
   window.GPTSEditor = {
     onMapClick,
     setPlace,
     openShared(code) { pendingCode = code; },
     extendLine(base) { newLine(base); },
-    get drawing() { return drawing; }
+    get drawing() { return drawing; },
+    // used by sim.js
+    get plan() { return plan; },
+    changed() { changed(true); },
+    refreshStats() { renderList(); updateStats(); },
+    showLine(id) {
+      select(id);
+      const l = cur();
+      if (l && l.stops.length) {
+        const b = new maplibregl.LngLatBounds();
+        for (const sid of l.stops) { const s = plan.stations[sid]; if (s) b.extend([s.lon, s.lat]); }
+        map.fitBounds(b, { padding: 80, maxZoom: 14, duration: 600 });
+      }
+    }
   };
   renderList();
 }
