@@ -21,6 +21,13 @@
   let drawing = false;
   let mouse = null;        // [lon, lat] while drawing
   let drag = null;         // station id being moved
+  let drawAt = 'end';      // which end of the line new stations go on: 'end' or 'start'
+  let session = null;      // the plan before this round of drawing (for Cancel)
+  let ghost = null;        // { i, lon, lat }: where a click on the selected line inserts a station
+  let target = null;       // while drawing: the station a click would connect to
+  let helpCursor = false;
+  // Undo / redo: snapshots of the whole plan (it is small).
+  const hist = { undo: [], redo: [], last: null, soft: 0 };
 
   const uid = p => p + (plan.next++).toString(36);
   const cur = () => plan.lines.find(l => l.id === active) || null;
@@ -76,14 +83,32 @@
   // ---------- map ----------
   const empty = { type: 'FeatureCollection', features: [] };
   const widthExpr = (i, extra) => ['+', ['match', ['get', 'mode'], ...MODES.flatMap(m => [m.id, m.w[i]]), 2], ['*', ['get', 'active'], 1.5], extra];
-  const hint = document.createElement('div');
-  hint.className = 'hint'; hint.hidden = true;
+  // Toolbar on the map while drawing.
+  const bar = document.createElement('div');
+  bar.className = 'drawbar'; bar.hidden = true;
+  bar.innerHTML = `<div class="dtop"><span class="sw"></span><b class="dname"></b></div><div class="dmsg"></div>
+    <div class="dbtns"><button type="button" data-a="undo" title="Undo (Ctrl+Z)">Undo</button><button type="button" data-a="redo" title="Redo (Shift+Ctrl+Z)">Redo</button><button type="button" data-a="cancel" title="Throw away the stations added since you started">Cancel</button><button type="button" data-a="done" class="primary" title="Enter">Done</button></div>`;
+  bar.addEventListener('click', e => {
+    const a = e.target.closest('[data-a]'); if (!a) return;
+    ({ undo, redo, cancel: cancelDrawing, done: () => setDrawing(false) })[a.dataset.a]();
+  });
+  // Small label next to the mouse: what a click will do.
+  const tip = document.createElement('div');
+  tip.className = 'maptip'; tip.hidden = true;
+  function showTip(text, point) {
+    tip.hidden = !text;
+    if (!text) return;
+    tip.textContent = text;
+    tip.style.left = (point.x + 16) + 'px'; tip.style.top = (point.y + 14) + 'px';
+  }
 
   mapReady.then(() => {
-    map.getContainer().appendChild(hint);
+    map.getContainer().appendChild(bar);
+    map.getContainer().appendChild(tip);
     map.addSource('u-line', { type: 'geojson', data: empty });
     map.addSource('u-st', { type: 'geojson', data: empty });
     map.addSource('u-draft', { type: 'geojson', data: empty });
+    map.addSource('u-help', { type: 'geojson', data: empty });
     map.addLayer({ id: 'u-case', type: 'line', source: 'u-line', layout: { 'line-join': 'round', 'line-cap': 'round' },
       paint: { 'line-color': '#fff', 'line-width': ['interpolate', ['linear'], ['zoom'], 9, widthExpr(0, 3), 15, widthExpr(1, 5)] } });
     map.addLayer({ id: 'u-line', type: 'line', source: 'u-line', layout: { 'line-join': 'round', 'line-cap': 'round' },
@@ -97,18 +122,50 @@
     map.addLayer({ id: 'u-st-label', type: 'symbol', source: 'u-st', minzoom: 11,
       layout: { 'text-field': ['get', 'name'], 'text-font': ['Noto Sans Bold'], 'text-size': 12.5, 'text-offset': [0, 1.2], 'text-anchor': 'top', 'text-optional': true },
       paint: { 'text-color': '#14201d', 'text-halo-color': '#fff', 'text-halo-width': 2 } });
+    // Helpers: "+" handles at the line ends, the insert point, the station a click connects to.
+    const kind = k => ['==', ['get', 'kind'], k];
+    map.addLayer({ id: 'u-help', type: 'circle', source: 'u-help',
+      paint: { 'circle-color': ['case', kind('snap'), 'rgba(0,0,0,0)', kind('end'), ['get', 'color'], '#fff'],
+        'circle-radius': ['case', kind('snap'), 14, kind('end'), 10, 7],
+        'circle-stroke-color': ['case', kind('end'), '#fff', ['get', 'color']],
+        'circle-stroke-width': ['case', kind('snap'), 3.5, 2.5] } });
+    map.addLayer({ id: 'u-help-plus', type: 'symbol', source: 'u-help', filter: ['in', ['get', 'kind'], ['literal', ['end', 'add']]],
+      layout: { 'text-field': '+', 'text-font': ['Noto Sans Bold'], 'text-size': ['case', kind('end'), 18, 14], 'text-allow-overlap': true, 'text-ignore-placement': true, 'text-offset': [0, -0.05] },
+      paint: { 'text-color': ['case', kind('end'), '#fff', ['get', 'color']] } });
 
     map.on('mouseenter', 'u-st', () => { if (!drawing) map.getCanvas().style.cursor = 'grab'; });
     map.on('mouseleave', 'u-st', () => { if (!drawing && !drag) map.getCanvas().style.cursor = ''; });
     map.on('mouseenter', 'u-line', () => { if (!drawing) map.getCanvas().style.cursor = 'pointer'; });
     map.on('mouseleave', 'u-line', () => { if (!drawing) map.getCanvas().style.cursor = ''; });
     map.on('mousemove', e => {
-      if (!drawing) return;
-      map.getCanvas().style.cursor = 'crosshair';
-      mouse = [e.lngLat.lng, e.lngLat.lat];
-      drawDraft();
+      if (drag) return;
+      if (drawing) {
+        map.getCanvas().style.cursor = 'crosshair';
+        mouse = [e.lngLat.lng, e.lngLat.lat];
+        target = snapTarget(e);
+        const l = cur();
+        showTip(target ? target.label : l && l.stops.length ? 'New station' : 'First station', e.point);
+        drawDraft(); drawHelp();
+        return;
+      }
+      // Not drawing: the "+" handles at the ends, or the insert point on the selected line.
+      const box = [[e.point.x - 3, e.point.y - 3], [e.point.x + 3, e.point.y + 3]];
+      const end = map.queryRenderedFeatures(box, { layers: ['u-help'] }).find(f => f.properties.kind === 'end');
+      const g = end ? null : insertPoint(e.point);
+      const was = ghost;
+      ghost = g;
+      if (end || g) { map.getCanvas().style.cursor = 'pointer'; helpCursor = true; }
+      else if (helpCursor) { map.getCanvas().style.cursor = ''; helpCursor = false; }
+      showTip(end ? 'Add stations at this end' : g ? 'Click to add a station here, or drag to place it' : '', e.point);
+      if (was || g) drawHelp();
     });
-    map.on('mouseout', () => { if (drawing) { mouse = null; drawDraft(); } });
+    map.on('mouseout', () => {
+      showTip('');
+      if (drawing) { mouse = null; target = null; drawDraft(); drawHelp(); }
+      else if (ghost) { ghost = null; drawHelp(); }
+    });
+    map.on('zoom', drawHelp);
+    map.on('rotate', drawHelp);
 
     // Move a station by dragging it.
     const startDrag = e => {
@@ -116,7 +173,10 @@
       const f = e.features[0];
       if (!f || !plan.stations[f.properties.id] || plan.stations[f.properties.id].ex) return;
       e.preventDefault();
-      drag = f.properties.id;
+      beginDrag(f.properties.id);
+    };
+    function beginDrag(id) {
+      drag = id; ghost = null; showTip('');
       map.getCanvas().style.cursor = 'grabbing';
       const move = ev => {
         const s = plan.stations[drag]; if (!s) return;
@@ -130,9 +190,21 @@
       };
       map.on('mousemove', move); map.on('touchmove', move);
       map.once('mouseup', end); map.once('touchend', end);
-    };
+    }
     map.on('mousedown', 'u-st', startDrag);
     map.on('touchstart', 'u-st', startDrag);
+    // Click or drag on the selected line: a new station between two others.
+    map.on('mousedown', e => {
+      if (drawing || drag || !ghost || e.originalEvent.button !== 0) return;
+      const l = cur(); if (!l) return;
+      e.preventDefault();
+      const id = uid('s');
+      plan.stations[id] = { name: newName(), lon: +ghost.lon.toFixed(5), lat: +ghost.lat.toFixed(5) };
+      l.stops.splice(ghost.i + 1, 0, id);
+      ghost = null;
+      drawMap();
+      beginDrag(id);
+    });
     drawMap();
   });
 
@@ -154,15 +226,72 @@
     pts.sort((a, b) => a.properties.active - b.properties.active);
     map.getSource('u-line').setData({ type: 'FeatureCollection', features: lines });
     map.getSource('u-st').setData({ type: 'FeatureCollection', features: pts });
-    drawDraft();
+    drawDraft(); drawHelp();
   }
+
+  const endId = l => drawAt === 'start' ? l.stops[0] : l.stops[l.stops.length - 1];
+  const otherEndId = l => drawAt === 'start' ? l.stops[l.stops.length - 1] : l.stops[0];
+  function newName() { return 'New station ' + (Object.values(plan.stations).filter(s => !s.ex).length + 1); }
 
   function drawDraft() {
     const src = map.getSource('u-draft'); if (!src) return;
-    const l = cur(), last = l && plan.stations[l.stops[l.stops.length - 1]];
-    src.setData(drawing && l && last && mouse
-      ? { type: 'FeatureCollection', features: [{ type: 'Feature', properties: { color: l.color }, geometry: { type: 'LineString', coordinates: [[last.lon, last.lat], mouse] } }] }
+    const l = cur(), from = l && plan.stations[endId(l)];
+    const to = target ? [target.lon, target.lat] : mouse;
+    src.setData(drawing && l && from && to
+      ? { type: 'FeatureCollection', features: [{ type: 'Feature', properties: { color: l.color }, geometry: { type: 'LineString', coordinates: [[from.lon, from.lat], to] } }] }
       : empty);
+  }
+
+  // "+" handles just beyond both ends of the selected line, the insert point and the snap ring.
+  function drawHelp() {
+    const src = map.getSource('u-help'); if (!src) return;
+    const l = cur(), fs = [];
+    const pt = (kind, lon, lat, extra) => fs.push({ type: 'Feature', properties: { kind, color: l.color, ...extra }, geometry: { type: 'Point', coordinates: [lon, lat] } });
+    if (l && drawing && target) pt('snap', target.lon, target.lat);
+    if (l && !drawing && !drag) {
+      const ss = l.stops.map(id => plan.stations[id]).filter(Boolean);
+      const loop = ss.length > 2 && l.stops[0] === l.stops[l.stops.length - 1];
+      const handle = (s, nb, at) => {
+        const p = map.project([s.lon, s.lat]);
+        let dx = 1, dy = 0;
+        if (nb) { const q = map.project([nb.lon, nb.lat]); dx = p.x - q.x; dy = p.y - q.y; const n = Math.hypot(dx, dy) || 1; dx /= n; dy /= n; }
+        const ll = map.unproject([p.x + dx * 30, p.y + dy * 30]);
+        pt('end', ll.lng, ll.lat, { at });
+      };
+      if (ss.length === 1) handle(ss[0], null, 'end');
+      else if (ss.length > 1 && !loop) { handle(ss[ss.length - 1], ss[ss.length - 2], 'end'); handle(ss[0], ss[1], 'start'); }
+      if (ghost) pt('add', ghost.lon, ghost.lat);
+    }
+    src.setData({ type: 'FeatureCollection', features: fs });
+  }
+
+  // Point on the selected line under the mouse (not too close to a station).
+  function insertPoint(p) {
+    const l = cur(); if (!l || l.stops.length < 2) return null;
+    const px = l.stops.map(id => plan.stations[id]).map(s => s && map.project([s.lon, s.lat]));
+    let best = null;
+    for (let i = 1; i < px.length; i++) {
+      const a = px[i - 1], b = px[i]; if (!a || !b) continue;
+      const dx = b.x - a.x, dy = b.y - a.y, len2 = dx * dx + dy * dy; if (!len2) continue;
+      const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / len2));
+      const x = a.x + t * dx, y = a.y + t * dy, d = Math.hypot(p.x - x, p.y - y);
+      if (d < 8 && (!best || d < best.d)) best = { d, i, x, y };
+    }
+    if (!best || px.some(q => q && Math.hypot(q.x - best.x, q.y - best.y) < 14)) return null;
+    const ll = map.unproject([best.x, best.y]);
+    return { i: best.i - 1, lon: ll.lng, lat: ll.lat };
+  }
+
+  // While drawing: which station a click would connect to, and what that does.
+  function snapTarget(e) {
+    const sn = snap(e); if (!sn) return null;
+    const s = sn.id ? plan.stations[sn.id] : sn.add; if (!s) return null;
+    const l = cur(); if (!l) return null;
+    let label = 'Connect to ' + s.name;
+    if (!l.stops.length) label = 'Start at ' + s.name;
+    else if (sn.id && sn.id === endId(l)) label = 'Finish the line here';
+    else if (sn.id && sn.id === otherEndId(l) && l.stops.length > 2) label = 'Close the loop at ' + s.name;
+    return { lon: s.lon, lat: s.lat, label };
   }
 
   // A click near a station connects to it instead of making a new one.
@@ -188,12 +317,12 @@
       id = uid('s');
       if (sn && sn.add) plan.stations[id] = sn.add;
       else {
-        const n = Object.values(plan.stations).filter(s => !s.ex).length + 1;
-        plan.stations[id] = { name: 'New station ' + n, lon: +e.lngLat.lng.toFixed(5), lat: +e.lngLat.lat.toFixed(5) };
+        plan.stations[id] = { name: newName(), lon: +e.lngLat.lng.toFixed(5), lat: +e.lngLat.lat.toFixed(5) };
       }
     }
-    if (l.stops[l.stops.length - 1] === id) { setDrawing(false); return; } // clicking the last station again = done
-    l.stops.push(id);
+    if (l.stops.length && endId(l) === id) { setDrawing(false); return; } // clicking the end station again = done
+    if (drawAt === 'start') l.stops.unshift(id); else l.stops.push(id);
+    target = null;
     changed(true);
   }
 
@@ -202,6 +331,8 @@
     if (drawing) { addStop(e); return true; }
     if (!map.getLayer('u-st')) return false;
     const p = e.point, box = [[p.x - 6, p.y - 6], [p.x + 6, p.y + 6]];
+    const end = map.queryRenderedFeatures([[p.x - 3, p.y - 3], [p.x + 3, p.y + 3]], { layers: ['u-help'] }).find(f => f.properties.kind === 'end');
+    if (end) { showTip(''); setDrawing(true, end.properties.at); return true; }
     const st = map.queryRenderedFeatures(box, { layers: ['u-st'] })[0];
     if (st) { stationPopup(st.properties.id, e.lngLat); return true; }
     const ln = map.queryRenderedFeatures(box, { layers: ['u-line'] })[0];
@@ -233,30 +364,76 @@
   }
 
   // ---------- panel ----------
-  function setDrawing(on) {
+  function setDrawing(on, at) {
+    const was = drawing;
     drawing = !!on && !!cur();
-    mouse = null;
-    const l = cur();
+    if (drawing && !was && !session) session = JSON.stringify(plan);
+    if (!drawing) session = null;
+    if (drawing) drawAt = at || (was ? drawAt : 'end');
+    mouse = null; target = null; ghost = null;
+    showTip('');
     updateHint();
     map.getCanvas().style.cursor = drawing ? 'crosshair' : '';
-    drawDraft(); renderCard();
+    drawDraft(); drawHelp(); renderCard();
+  }
+
+  function cancelDrawing() {
+    const before = session;
+    setDrawing(false);
+    if (before && before !== hist.last) { hist.undo.push(hist.last); hist.redo = []; restore(before); }
   }
 
   function updateHint() {
     const l = cur();
-    hint.hidden = !drawing;
-    if (!drawing || !l) return;
-    hint.innerHTML = l.stops.length
-      ? 'Click to add stations. Click near a station to connect to it. <b>Enter</b> or click the last station: done · <b>Backspace</b>: undo'
-      : (l.ext ? 'Click the station where the extension starts.' : 'Click the map to place the first station. Click near an existing station to start there.');
+    bar.hidden = !drawing || !l;
+    if (bar.hidden) return;
+    bar.querySelector('.sw').style.background = l.color;
+    bar.querySelector('.dname').textContent = l.name + (l.stops.length > 1 ? ' · ' + (drawAt === 'start' ? 'adding at the start' : 'adding at the end') : '');
+    bar.querySelector('.dmsg').innerHTML = l.stops.length
+      ? 'Click to add a station. Click an existing station to connect to it. Click the end station or press <b>Enter</b> when done.'
+      : (l.ext ? 'Click the station where the extension starts.' : 'Click the map to place the first station, or click an existing station to start there.');
+    updateTools();
   }
+
+  function updateTools() {
+    for (const [a, list] of [['undo', hist.undo], ['redo', hist.redo]]) {
+      const b = bar.querySelector(`[data-a="${a}"]`); if (b) b.disabled = !list.length;
+      const p = $(a === 'undo' ? 'pUndo' : 'pRedo'); if (p) p.disabled = !list.length;
+    }
+  }
+
+  // ---------- undo / redo ----------
+  function record(structural) {
+    const now = JSON.stringify(plan);
+    if (hist.last === null) { hist.last = now; return; }
+    if (now === hist.last) return;
+    const t = Date.now();
+    // typing a name or picking a colour: one undo step, not one per key
+    if (!structural && hist.soft && t - hist.soft < 1500) { hist.last = now; hist.soft = t; return; }
+    hist.undo.push(hist.last);
+    if (hist.undo.length > 100) hist.undo.shift();
+    hist.redo = []; hist.last = now; hist.soft = structural ? 0 : t;
+  }
+  function resetHistory() { hist.undo = []; hist.redo = []; hist.last = JSON.stringify(plan); hist.soft = 0; updateTools(); }
+  function restore(json) {
+    plan = JSON.parse(json); hist.last = json; hist.soft = 0;
+    if (popup) popup.remove();
+    if (!cur()) { active = null; drawing = false; session = null; }
+    target = null; ghost = null;
+    save(); drawMap(); renderList(); renderCard(); updateHint(); updateTools();
+    if (sim()) sim().update();
+  }
+  function undo() { if (!hist.undo.length) return; hist.redo.push(hist.last); restore(hist.undo.pop()); }
+  function redo() { if (!hist.redo.length) return; hist.undo.push(hist.last); restore(hist.redo.pop()); }
 
   function select(id) {
     if (active !== id) setDrawing(false);
-    active = id; drawMap(); renderList(); renderCard();
+    active = id; ghost = null; drawMap(); renderList(); renderCard();
   }
 
   function newLine(base) {
+    if (drawing) setDrawing(false);
+    session = JSON.stringify(plan); // Cancel removes the new line again
     const n = plan.lines.length + 1;
     const l = base
       ? { id: uid('l'), name: (base.ref || base.name || 'Line') + ' extension', ref: base.ref || '', mode: base.mode, color: base.color, stops: [], ext: 1 }
@@ -264,12 +441,13 @@
     plan.lines.push(l);
     active = l.id;
     changed(true);
-    setDrawing(true);
+    setDrawing(true, 'end');
   }
 
   // true: structure changed (redraw panel); false: only a name/colour changed
   function changed(structural) {
-    save(); drawMap(); renderList(); updateHint();
+    record(structural);
+    save(); drawMap(); renderList(); updateHint(); updateTools();
     if (structural) renderCard(); else updateStats();
     if (sim()) sim().update();
   }
@@ -303,9 +481,9 @@
       </div>
       <p id="ustats" class="ustats"></p>
       <p id="usim" class="usim"></p>
+      ${l.stops.length > 1 && !drawing ? '<p class="uhelp">On the map: <b>+</b> at either end adds stations there · click the line to add a station in between · drag a station to move it</p>' : ''}
       <div class="btns">
         <button type="button" id="uDraw" class="primary">${drawing ? 'Done adding stations' : 'Add stations'}</button>
-        <button type="button" id="uUndo"${l.stops.length ? '' : ' disabled'}>Undo last</button>
         <button type="button" id="uRev"${l.stops.length > 1 ? '' : ' disabled'} title="Turn the line around, so new stations go on the other end">Reverse</button>
         <button type="button" id="uDel" class="danger">Delete line</button>
       </div>`;
@@ -315,19 +493,14 @@
     $('uColor').addEventListener('input', e => { l.color = e.target.value; changed(false); });
     $('uMode').addEventListener('change', e => { l.mode = e.target.value; changed(true); });
     if ($('uBuild')) $('uBuild').addEventListener('change', e => { if (e.target.value) l.build = e.target.value; else delete l.build; changed(false); });
-    $('uDraw').addEventListener('click', () => setDrawing(!drawing));
-    $('uUndo').addEventListener('click', undo);
+    $('uDraw').addEventListener('click', () => setDrawing(!drawing, 'end'));
     $('uRev').addEventListener('click', () => { l.stops.reverse(); changed(true); });
     armed($('uDel'), 'Click again to delete', () => {
       plan.lines = plan.lines.filter(x => x !== l); gc(); active = null; setDrawing(false); changed(true);
     });
   }
 
-  function undo() {
-    const l = cur(); if (!l || !l.stops.length) return;
-    l.stops.pop(); gc(); changed(true);
-    if (drawing) setDrawing(true);
-  }
+  // Tip under the card: the ways to change the selected line on the map.
 
   // Two-click confirmation for destructive buttons (no browser dialogs).
   function armed(btn, label, action) {
@@ -355,6 +528,7 @@
       } catch { setNote('That share link is broken.'); }
       history.replaceState(null, '', location.pathname + (place ? '#' + place : ''));
     }
+    resetHistory();
     drawMap(); renderList(); renderCard();
     if (sim()) sim().setPlace(place);
   }
@@ -381,10 +555,16 @@
   });
 
   document.addEventListener('keydown', e => {
-    if (!drawing || /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName)) return;
+    if (document.body.dataset.view === 'grid' || /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName) || e.target.isContentEditable) return;
+    const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
+    if (mod && k === 'z') { e.preventDefault(); if (e.shiftKey) redo(); else undo(); return; }
+    if (mod && k === 'y') { e.preventDefault(); redo(); return; }
+    if (!drawing) return;
     if (e.key === 'Escape' || e.key === 'Enter') { e.preventDefault(); setDrawing(false); }
-    else if (e.key === 'Backspace' || (e.key === 'z' && (e.ctrlKey || e.metaKey))) { e.preventDefault(); undo(); }
+    else if (e.key === 'Backspace') { e.preventDefault(); undo(); }
   });
+  $('pUndo').addEventListener('click', undo);
+  $('pRedo').addEventListener('click', redo);
 
   $('share').addEventListener('click', async () => {
     try {
@@ -417,12 +597,12 @@
   });
 
   armed($('clearPlan'), 'Click again to clear', () => {
-    plan = emptyPlan(); active = null; setDrawing(false); shared = false; save(); drawMap(); renderList(); renderCard(); setNote('');
-    if (sim()) sim().update();
+    setDrawing(false); plan = emptyPlan(); active = null; shared = false; setNote('');
+    changed(true); setNote('Plan cleared. Undo brings it back.');
   });
 
   $('keepShared').addEventListener('click', () => { shared = false; save(); renderList(); setNote('Saved as your plan.'); });
-  $('dropShared').addEventListener('click', () => { shared = false; plan = loadPlan(); active = null; setDrawing(false); drawMap(); renderList(); renderCard(); if (sim()) sim().update(); });
+  $('dropShared').addEventListener('click', () => { setDrawing(false); shared = false; plan = loadPlan(); active = null; resetHistory(); drawMap(); renderList(); renderCard(); if (sim()) sim().update(); });
 
   window.GPTSEditor = {
     onMapClick,
@@ -444,5 +624,5 @@
       }
     }
   };
-  renderList();
+  renderList(); resetHistory();
 }
