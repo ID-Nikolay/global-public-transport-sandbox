@@ -3,6 +3,7 @@ name: Update population data
 # Population grids for the simulation (data/population/<city>.json).
 # Population doesn't change week to week, so this only runs when cities change
 # (on any branch, and the result is saved to that branch) or when started by hand.
+# Only cities without a file are built, unless "rebuild" is ticked.
 on:
   workflow_dispatch:
     inputs:
@@ -10,6 +11,10 @@ on:
         description: "Only these city ids, comma-separated (empty = all)"
         required: false
         default: ""
+      rebuild:
+        description: "Rebuild cities that already have a file"
+        type: boolean
+        default: false
   push:
     paths: [cities.js, scripts/build-population.mjs, .github/workflows/update-population.yml]
 
@@ -23,7 +28,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -31,10 +36,13 @@ jobs:
           node-version: 22
       - name: Install GDAL
         run: sudo apt-get update -q && sudo apt-get install -y -q gdal-bin
+      - name: Use the big disk for downloads
+        run: sudo mkdir -p /mnt/pop && sudo chown "$USER" /mnt/pop && df -h /mnt
       - name: Build population grids
         env:
           CITIES: ${{ github.event.inputs.cities }}
-          TMP_DIR: ${{ runner.temp }}/pop
+          REBUILD: ${{ github.event.inputs.rebuild }}
+          TMP_DIR: /mnt/pop
         run: node scripts/build-population.mjs
       - name: Commit updated data
         if: always()

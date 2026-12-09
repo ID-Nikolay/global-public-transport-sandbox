@@ -6,6 +6,7 @@
 // Source: WorldPop 2020, 100 m, people per pixel (www.worldpop.org, CC BY 4.0).
 // Only the part of the country file around the city is read (HTTP range
 // requests); if the server doesn't allow that, the whole file is downloaded.
+// Cities that already have a file are skipped unless REBUILD=1.
 // Optional: CITIES=vienna,paris node scripts/build-population.mjs
 import fs from 'node:fs';
 import vm from 'node:vm';
@@ -18,7 +19,9 @@ vm.runInThisContext(fs.readFileSync(path.join(root, 'cities.js'), 'utf8'));
 
 const CELL = 0.0025;  // degrees: 3 × 3 WorldPop pixels, about 280 m × 185 m in Vienna
 const only = (process.env.CITIES || '').split(',').map(s => s.trim()).filter(Boolean);
-const cities = globalThis.CITIES.filter(c => !only.length || only.includes(c.id));
+const rebuild = process.env.REBUILD === '1' || process.env.REBUILD === 'true';
+const cities = globalThis.CITIES.filter(c => (!only.length || only.includes(c.id)) &&
+  (rebuild || only.length || !fs.existsSync(path.join(root, 'data', 'population', c.id + '.json'))));
 const tmp = process.env.TMP_DIR || path.join(root, '.pop-tmp');
 const outDir = path.join(root, 'data', 'population');
 fs.mkdirSync(tmp, { recursive: true });
@@ -76,6 +79,7 @@ for (const c of cities) {
         return f;
       });
       warp(files, box, tif);
+      for (const f of files) fs.rmSync(f, { force: true });  // country files can be several GB
     }
     run('gdal_translate', ['-q', '-of', 'AAIGrid', tif, asc]);
     const { h, vals } = readAsc(asc);
@@ -96,4 +100,4 @@ for (const c of cities) {
   }
 }
 console.log(`Done: ${ok}/${cities.length} cities updated.`);
-if (!ok) process.exit(1);
+if (cities.length && !ok) process.exit(1);
