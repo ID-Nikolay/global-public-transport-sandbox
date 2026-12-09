@@ -1,7 +1,7 @@
-// Global Public Transport Sandbox Editor — grid designer: auto-generate (issue #12).
+// Global Public Transport Sandbox Editor — grid designer: auto-generate (issues #12, #5).
 // Builds a starting grid map from the city's real network (the one loaded on
-// the real map): which stations each line serves, in which order, then a
-// schematic layout on the grid. The result is an ordinary grid map: every
+// the real map), and optionally the lines of "Your plan": which stations each
+// line serves, in which order, then a schematic layout on the grid. The result is an ordinary grid map: every
 // station, line and name can be changed afterwards, and it can be undone.
 //
 // How it works, in short:
@@ -27,6 +27,14 @@
   const NEAR_RAIL_M = 250;     // …or this for trains: big stations' markers can sit far from the tracks
   const MAX_STATIONS = 800;    // above this the grid map gets unwieldy
   const chosen = new Set(DEFAULT_ON);
+  let withPlan = true;   // also draw the lines of "Your plan"
+  // lines of "Your plan" (real map) with at least two stations
+  const planLines = () => {
+    const ed = window.GPTSEditor, plan = ed && ed.plan;
+    if (!plan) return null;
+    const lines = plan.lines.filter(l => l.stops.filter(id => plan.stations[id]).length > 1);
+    return lines.length ? { stations: plan.stations, lines } : null;
+  };
 
   // ---------- panel ----------
   function lineCounts(data, box) {
@@ -45,12 +53,15 @@
     const box = cityBox(cityId, data);
     const n = lineCounts(data, box);
     $('gaIntro').textContent = `Build a grid map from ${label || 'this area'}’s real lines, then change it as you like.`;
+    const pl = planLines();
     $('gaModes').innerHTML = MODES.filter(m => m.id !== 'regional').map(m =>
-      `<label class="mode"><input type="checkbox" data-ga="${m.id}"${chosen.has(m.id) ? ' checked' : ''}${n[m.id] ? '' : ' disabled'}><span class="sw" style="background:${m.color}"></span>${esc(m.label)}<span class="n">${n[m.id] || 0}</span></label>`).join('');
+      `<label class="mode"><input type="checkbox" data-ga="${m.id}"${chosen.has(m.id) ? ' checked' : ''}${n[m.id] ? '' : ' disabled'}><span class="sw" style="background:${m.color}"></span>${esc(m.label)}<span class="n">${n[m.id] || 0}</span></label>`).join('') +
+      `<label class="mode" title="${pl ? 'The lines you drew under “Your plan” on the real map' : 'Draw lines under “Your plan” on the real map to add them here'}"><input type="checkbox" data-ga="plan"${withPlan && pl ? ' checked' : ''}${pl ? '' : ' disabled'}><span class="sw" style="background:repeating-linear-gradient(90deg,#e4002b 0 6px,#0072bc 6px 12px)"></span>Your plan<span class="n">${pl ? pl.lines.length : 0}</span></label>`;
     $('gaBuild').disabled = false;
   }
   $('gaModes').addEventListener('change', e => {
     const m = e.target.dataset.ga; if (!m) return;
+    if (m === 'plan') { withPlan = e.target.checked; return; }
     if (e.target.checked) chosen.add(m); else chosen.delete(m);
   });
   Grid.onPlace(() => { $('gaNote').textContent = ''; setTimeout(renderPanel, 0); });
@@ -62,13 +73,14 @@
   $('gaBuild').addEventListener('click', () => {
     const { data, cityId, label } = App.network();
     if (!data) { renderPanel(); return; }
-    if (!chosen.size) { $('gaNote').textContent = 'Pick at least one type of line.'; return; }
+    const plan = withPlan ? planLines() : null;
+    if (!chosen.size && !plan) { $('gaNote').textContent = 'Pick at least one type of line.'; return; }
     $('gaNote').textContent = 'Building…';
     $('gaBuild').disabled = true;
     // let the "Building…" message show before the work starts
     setTimeout(() => {
       try {
-        const r = build(data, cityBox(cityId, data), chosen);
+        const r = build(data, cityBox(cityId, data), chosen, plan);
         if (!r.doc) { $('gaNote').textContent = r.message; return; }
         const keep = (Grid.doc.extras || []);
         r.doc.extras = keep; // rivers and zones you drew stay
@@ -76,7 +88,7 @@
         Grid.select(null);
         Grid.setTool('select');
         Grid.fit();
-        $('gaNote').textContent = `Built ${label || 'the'} grid map: ${r.lines} lines, ${r.stations} stations.${r.note ? ' ' + r.note : ''} Undo (Ctrl/⌘ + Z) brings back what was there before.`;
+        $('gaNote').textContent = `Built ${label || 'the'} grid map: ${r.lines} lines${r.planned ? ` (${r.planned} from your plan)` : ''}, ${r.stations} stations.${r.note ? ' ' + r.note : ''} Undo (Ctrl/⌘ + Z) brings back what was there before.`;
       } catch (e) {
         $('gaNote').textContent = 'Something went wrong while building the map: ' + (e.message || e);
       } finally { $('gaBuild').disabled = false; }
@@ -106,7 +118,7 @@
   const DIRS = [0, 1, 2, 3, 4, 5, 6, 7].map(i => [Math.cos(i * Math.PI / 4), Math.sin(i * Math.PI / 4)]);
 
   // ---------- 1 + 2: lines, their stations and the order ----------
-  function build(data, box, modes) {
+  function build(data, box, modes, plan) {
     const proj = projector(box);
     const inside = ([lon, lat]) => lat >= box[0] && lat <= box[2] && lon >= box[1] && lon <= box[3];
 
@@ -120,6 +132,15 @@
       // "Stratford High Street Platform 1", "Dalston Kingsland (Platform 2)" -> the station's own name
       const name = String(p.name).replace(/\s*[(,–-]?\s*\b(platforms?|gleis|quai|voie|bahnsteig)\s+[\w\s/&+]+\)?$/i, '').trim() || p.name;
       raw.push({ name, modes: ms, xy: proj(f.geometry.coordinates) });
+    }
+    // stations of "Your plan" (anywhere, also outside the city's box); one on an
+    // existing station is merged with it below and becomes an interchange
+    const planRaw = new Map();   // plan station id -> index in raw
+    if (plan) for (const l of plan.lines) for (const id of l.stops) {
+      const s = plan.stations[id]; if (!s) continue;
+      if (!planRaw.has(id)) { planRaw.set(id, raw.length); raw.push({ name: s.name, modes: [], xy: proj([s.lon, s.lat]), plan: true }); }
+      const r = raw[planRaw.get(id)];
+      if (!r.modes.includes(l.mode)) r.modes.push(l.mode);
     }
     // One real place often has several names: "Wien Floridsdorf" (train) and
     // "Floridsdorf" (metro). Merge stations that are very close, or close and
@@ -136,16 +157,22 @@
           if (j <= i) continue;
           const d = Math.hypot(s.xy[0] - raw[j].xy[0], s.xy[1] - raw[j].xy[1]), nj = norm(raw[j].name);
           const related = ni && nj && (ni === nj || ni.includes(nj) || nj.includes(ni));
-          if (d < 80 || (related && d < 300)) parent[root(i)] = root(j);
+          // two stations of your plan stay apart unless they're the same station
+          if (s.plan && raw[j].plan) continue;
+          if (d < 80 || (related && d < 300) || ((s.plan || raw[j].plan) && ni && ni === nj && d < 400)) parent[root(i)] = root(j);
         }
       });
     }
     const groups = new Map();
     raw.forEach((s, i) => { const r = root(i); if (!groups.has(r)) groups.set(r, []); groups.get(r).push(s); });
+    const groupIndex = new Map([...groups.keys()].map((r, k) => [r, k]));
     const stations = [...groups.values()].map(g => {
-      const xy = [g.reduce((t, s) => t + s.xy[0], 0) / g.length, g.reduce((t, s) => t + s.xy[1], 0) / g.length];
-      const name = g.map(s => s.name).sort((a, b) => a.length - b.length)[0];
-      return { name, modes: new Set(g.flatMap(s => s.modes)), xy, pts: g.map(s => s.xy) };
+      // a planned station joined to an existing one sits where the existing one is
+      const real = g.filter(s => !s.plan), at = real.length ? real : g;
+      const xy = [at.reduce((t, s) => t + s.xy[0], 0) / at.length, at.reduce((t, s) => t + s.xy[1], 0) / at.length];
+      const name = (real.length ? real : g).map(s => s.name).sort((a, b) => a.length - b.length)[0];
+      // realModes: what really stops here, for finding the stations on real tracks
+      return { name, modes: new Set(g.flatMap(s => s.modes)), realModes: new Set(real.flatMap(s => s.modes)), xy, pts: real.map(s => s.xy) };
     });
     // index the station points in 250 m cells for quick lookups
     const CELL = 250, cells = new Map();
@@ -179,7 +206,7 @@
         const xy = part.map(proj);
         for (let i = 1; i < xy.length; i++) {
           for (const si of nearby(xy[i - 1], xy[i])) {
-            if (on.has(si) || !stations[si].modes.has(L.mode)) continue;
+            if (on.has(si) || !stations[si].realModes.has(L.mode)) continue;
             if (stations[si].pts.some(q => distSeg(q, xy[i - 1], xy[i]) < near)) on.add(si);
           }
         }
@@ -190,6 +217,15 @@
         if (path.ring) rings++;
         out.push({ info: L, stops: path.stops, branch: path.branch });
       }
+    }
+    // lines of your plan: their stations are already in order
+    let planned = 0;
+    if (plan) for (const l of plan.lines) {
+      const stops = l.stops.filter(id => planRaw.has(id)).map(id => groupIndex.get(root(planRaw.get(id))))
+        .filter((v, i, a) => i === 0 || a[i - 1] !== v);
+      if (stops.length < 2) continue;
+      out.push({ info: { key: 'plan|' + l.id, mode: l.mode, color: l.color, ref: l.ref, name: l.name }, stops, plan: true });
+      planned++;
     }
     if (!out.length) return { message: 'No lines of the chosen types were found in this city’s network.' };
     const used = new Set(out.flatMap(o => o.stops));
@@ -224,7 +260,7 @@
         stops: o.stops.map(i => sid.get(i)), bends: {}
       });
     }
-    return { doc, lines: new Set(out.map(o => o.info.key)).size, stations: used.size, note: rings ? `${rings} ring line${rings > 1 ? 's' : ''} closed.` : '' };
+    return { doc, lines: new Set(out.map(o => o.info.key)).size, planned, stations: used.size, note: rings ? `${rings} ring line${rings > 1 ? 's' : ''} closed.` : '' };
   }
 
   // Order a line's stations: minimum spanning tree, longest path = the line,
