@@ -170,6 +170,131 @@ out;`;
     }
   }
 
+  // One line per line: OpenStreetMap often maps each direction of a line as its
+  // own track (both rails of a tram street, the two tubes of a metro tunnel), so
+  // a line would show up twice, side by side. Where a track runs alongside
+  // (within MAXD metres, same direction) a track already kept for the same line,
+  // that line is taken off it. Tracks with more lines and longer tracks are kept
+  // first. Only the parts that run alongside are taken off: where the tracks
+  // split (loops, one-way streets) both stay, and the split-off part is joined
+  // back onto the kept track so the line stays connected.
+  function singleTracks(wayGeo, wayLines) {
+    const MAXD = 40, MAXA = 30, STEP = 10, CELL = 80, SHORT = 30;
+    let lat0 = null;
+    for (const parts of wayGeo.values()) { lat0 = parts[0][0][1]; break; }
+    if (lat0 == null) return;
+    const KX = Math.cos(lat0 * Math.PI / 180) * 111320, KY = 111320;
+    const toXY = p => [p[0] * KX, p[1] * KY];
+    const toLL = (x, y) => [+(x / KX).toFixed(5), +(y / KY).toFixed(5)];
+    const axial = (a, b) => { const d = Math.abs(((a - b) % 180 + 180) % 180); return d > 90 ? 180 - d : d; };
+    const index = new Map(); // cell -> [{ax, ay, bx, by, ang, keys}]
+    const addSeg = (a, b, keys) => {
+      const s = { ax: a[0], ay: a[1], bx: b[0], by: b[1], ang: Math.atan2(b[1] - a[1], b[0] - a[0]) * 180 / Math.PI, keys };
+      for (let x = Math.floor(Math.min(a[0], b[0]) / CELL); x <= Math.floor(Math.max(a[0], b[0]) / CELL); x++)
+        for (let y = Math.floor(Math.min(a[1], b[1]) / CELL); y <= Math.floor(Math.max(a[1], b[1]) / CELL); y++) {
+          const c = x + ':' + y;
+          if (!index.has(c)) index.set(c, []);
+          index.get(c).push(s);
+        }
+    };
+    // For point p going in direction ang: per line key, the nearest kept track
+    // alongside it (as {d, at}).
+    const alongside = (p, ang, keys) => {
+      const out = new Map(), seen = new Set();
+      const cx = Math.floor(p[0] / CELL), cy = Math.floor(p[1] / CELL);
+      for (let x = cx - 1; x <= cx + 1; x++) for (let y = cy - 1; y <= cy + 1; y++) for (const s of index.get(x + ':' + y) || []) {
+        if (seen.has(s)) continue; seen.add(s);
+        if (axial(s.ang, ang) > MAXA) continue;
+        const dx = s.bx - s.ax, dy = s.by - s.ay, l = dx * dx + dy * dy;
+        const t = l ? Math.max(0, Math.min(1, ((p[0] - s.ax) * dx + (p[1] - s.ay) * dy) / l)) : 0;
+        const qx = s.ax + t * dx, qy = s.ay + t * dy, d = Math.hypot(p[0] - qx, p[1] - qy);
+        if (d > MAXD) continue;
+        for (const k of keys) if (s.keys.has(k) && (!out.has(k) || d < out.get(k).d)) out.set(k, { d, at: [qx, qy] });
+      }
+      return out;
+    };
+    const lenOf = parts => parts.reduce((a, s) => { for (let i = 1; i < s.length; i++) { const p = toXY(s[i - 1]), q = toXY(s[i]); a += Math.hypot(q[0] - p[0], q[1] - p[1]); } return a; }, 0);
+    const order = [...wayGeo.keys()].map(id => ({ id, n: wayLines.get(id).size, len: lenOf(wayGeo.get(id)) }))
+      .sort((a, b) => b.n - a.n || b.len - a.len || (a.id < b.id ? -1 : 1));
+    let piece = 0;
+    for (const { id } of order) {
+      const keys = wayLines.get(id), parts = wayGeo.get(id);
+      const out = []; // [{keys:Set, line:[[lon,lat]…]}]
+      for (const part of parts) {
+        // points every STEP metres (original points marked, so the output keeps their shape)
+        const pts = [];
+        for (let i = 0; i < part.length; i++) {
+          const p = toXY(part[i]);
+          if (i) {
+            const q = pts[pts.length - 1], dist = Math.hypot(p[0] - q.x, p[1] - q.y), n = Math.floor(dist / STEP);
+            for (let j = 1; j < n; j++) pts.push({ x: q.x + (p[0] - q.x) * j / n, y: q.y + (p[1] - q.y) * j / n, orig: false });
+          }
+          pts.push({ x: p[0], y: p[1], orig: true, ll: part[i] });
+        }
+        for (let i = 0; i < pts.length; i++) {
+          const a = pts[Math.max(0, i - 1)], b = pts[Math.min(pts.length - 1, i + 1)];
+          const near = alongside([pts[i].x, pts[i].y], Math.atan2(b.y - a.y, b.x - a.x) * 180 / Math.PI, keys);
+          pts[i].need = [...keys].filter(k => !near.has(k));
+          pts[i].sig = pts[i].need.join('\u0001');
+          pts[i].near = near;
+        }
+        if (pts.every(p => p.need.length === keys.size)) { out.push({ keys, line: part }); continue; }
+        // runs of points needing the same lines; short runs between two equal
+        // neighbours (a curve, a crossover) take their neighbours' lines
+        const runs = [];
+        for (let i = 0; i < pts.length; i++) {
+          const r = runs[runs.length - 1];
+          if (r && r.sig === pts[i].sig) r.to = i; else runs.push({ sig: pts[i].sig, from: i, to: i });
+        }
+        for (let j = 1; j < runs.length - 1; j++) {
+          const r = runs[j];
+          if (runs[j - 1].sig === runs[j + 1].sig && (r.to - r.from + 1) * STEP < SHORT) {
+            for (let i = r.from; i <= r.to; i++) { pts[i].sig = runs[j - 1].sig; pts[i].need = pts[r.from - 1].need; }
+          }
+        }
+        const merged = [];
+        for (let i = 0; i < pts.length; i++) {
+          const r = merged[merged.length - 1];
+          if (r && r.sig === pts[i].sig) r.to = i; else merged.push({ sig: pts[i].sig, from: i, to: i });
+        }
+        for (const r of merged) {
+          const need = pts[r.from].need;
+          if (!need.length) continue;
+          const line = [];
+          // join onto the kept track where this part splits off from it
+          const join = (i, end) => {
+            const p = pts[i];
+            if (!p) return;
+            const hit = need.map(k => p.near.get(k)).filter(Boolean).sort((a, b) => a.d - b.d)[0];
+            const ll = p.ll || toLL(p.x, p.y);
+            if (end) { line.push(ll); if (hit) line.push(toLL(...hit.at)); }
+            else { if (hit) line.push(toLL(...hit.at)); line.push(ll); }
+          };
+          if (r.from > 0) join(r.from - 1, false);
+          for (let i = r.from; i <= r.to; i++) if (pts[i].orig || i === r.from || i === r.to) line.push(pts[i].ll || toLL(pts[i].x, pts[i].y));
+          if (r.to < pts.length - 1) join(r.to + 1, true);
+          const dedup = line.filter((p, i) => !i || p[0] !== line[i - 1][0] || p[1] !== line[i - 1][1]);
+          if (dedup.length > 1) out.push({ keys: new Set(need), line: dedup });
+        }
+      }
+      wayGeo.delete(id); wayLines.delete(id);
+      // pieces with the same lines stay one track
+      const byKeys = new Map();
+      for (const o of out) {
+        const sig = [...o.keys].sort().join('\u0001');
+        if (!byKeys.has(sig)) byKeys.set(sig, { keys: o.keys, parts: [] });
+        byKeys.get(sig).parts.push(o.line);
+      }
+      let first = true;
+      for (const { keys: ks, parts: ps } of byKeys.values()) {
+        const nid = first && ks.size === keys.size ? id : id + '~' + (++piece);
+        if (nid === id) first = false;
+        wayGeo.set(nid, ps); wayLines.set(nid, ks);
+        for (const s of ps) for (let i = 1; i < s.length; i++) addSeg(toXY(s[i - 1]), toXY(s[i]), ks);
+      }
+    }
+  }
+
   // Order in which lines sit side by side. Lines that run together a lot are
   // placed next to each other, so where a bundle splits, each group leaves
   // from its own side instead of lines crossing over.
@@ -437,6 +562,7 @@ out;`;
 
     // 3) Lines that share a track are drawn side by side: each line gets an
     //    offset slot on every track it uses (…, -1, 0, 1, … or ±0.5, ±1.5, …).
+    singleTracks(wayGeo, wayLines);
     orientWays(wayGeo);
     const rank = new Map(bundleOrder(lines, wayLines).map((k, i) => [k, i]));
     const groups = new Map(); // key|off -> parts
