@@ -10,8 +10,12 @@
   // Walking distance to a station, metres (people further away aren't counted).
   const WALK = { metro: 500, lightrail: 500, tram: 500, sbahn: 1000, regional: 1000 };
   // Riders a day per person living near a station (before reach and interchanges).
-  // Calibrated so the Vienna U-Bahn comes out near its real ~1.3 million riders a day.
-  const RATE = { metro: 1.0, lightrail: 0.6, tram: 0.4, sbahn: 0.3, regional: 0.12 };
+  // Calibrated on Vienna: U-Bahn about 1.2 million, trams about 0.8 million riders a day.
+  const RATE = { metro: 2.2, lightrail: 1.3, tram: 0.85, sbahn: 0.3, regional: 0.12 };
+  // How much people in each city ride, compared with Vienna (car use, how dense the
+  // network already is). Set so each city's metro comes out near its real ridership:
+  // London Underground ~3.3 M, Paris Métro ~4 M, New York subway ~4 M, Moscow Metro ~6.8 M a day.
+  const RIDE = { vienna: 1, frankfurt: 1, 'randstad-zuid': 0.75, paris: 0.6, london: 0.8, moscow: 1.2, nyc: 0.35 };
   const SERVED = 0.4;      // people already near a station of the existing network count this much
   const REACH = 300000;    // people a line must connect you to before it's "fully useful"
   const BASE = 0.25;       // usefulness of a station whose line reaches nobody else
@@ -88,7 +92,7 @@
 
   // The whole simulation for one plan.
   //   plan: { stations: {id: {name, lon, lat, ex}}, lines: [{id, mode, stops, build, ext}] }
-  //   ctx:  { pop (grid or null), cov (from coverage), existing (from existingStations), country }
+  //   ctx:  { pop (grid or null), cov (from coverage), existing (from existingStations), country, city }
   function simulate(plan, ctx) {
     const { pop, cov, existing } = ctx;
     const st = new Map();   // station id -> result
@@ -146,7 +150,7 @@
       r.reach = Math.min(1, (G.pop - r.pop + G.ex * REACH) / REACH);
       r.rate = Math.max(...real.map(l => RATE[l.mode] || 0.3));
       r.eff = r.popNew + SERVED * (r.pop - r.popNew);
-      r.riders = r.eff * r.rate * (BASE + (1 - BASE) * r.reach) * (r.xfer ? XFER : 1);
+      r.riders = r.eff * r.rate * (RIDE[ctx.city] || 1) * (BASE + (1 - BASE) * r.reach) * (r.xfer ? XFER : 1);
     }
 
     // Lines: riders shared between the lines stopping at a station; costs.
@@ -181,7 +185,7 @@
     return { stations: st, lines: new Map(out.map(l => [l.id, l])), total, hasPop: !!pop };
   }
 
-  window.GPTSSimCore = { WALK, RATE, BUILD, AUTO_BUILD, DEPOT, COUNTRY, BUDGET, buildOf, existingStations, coverage, simulate, eachPoint, lineKm };
+  window.GPTSSimCore = { WALK, RATE, RIDE, BUILD, AUTO_BUILD, DEPOT, COUNTRY, BUDGET, buildOf, existingStations, coverage, simulate, eachPoint, lineKm };
 }
 
 // ---------- browser part ----------
@@ -250,7 +254,7 @@ if (typeof document !== 'undefined' && window.GPTSApp) {
     const ed = E(); if (!ed) return;
     refreshExisting();
     const plan = ed.plan;
-    res = C.simulate(plan, { pop, cov, existing, country });
+    res = C.simulate(plan, { pop, cov, existing, country, city: place });
     drawCircles(plan);
     renderPanel(plan);
     renderTable(plan);

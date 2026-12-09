@@ -114,6 +114,11 @@
     <div id="shareBox" hidden><input id="shareUrl" type="text" readonly aria-label="Share link"></div>
   </section>
 
+  <section id="sim" class="maponly">
+    <h2>Simulation</h2>
+    <div id="simBody"></div>
+  </section>
+
   <section class="lines maponly">
     <div class="row">
       <h2>Lines</h2>
@@ -129,7 +134,8 @@
   <footer>
     Map data © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a> (ODbL) ·
     Base map <a href="https://openfreemap.org">OpenFreeMap</a> ·
-    Extracts via <a href="https://download.geofabrik.de">Geofabrik</a>
+    Extracts via <a href="https://download.geofabrik.de">Geofabrik</a> ·
+    Population <a href="https://www.worldpop.org">WorldPop</a> (CC BY 4.0)
   </footer>
 </aside>
 <main id="map" aria-label="Map"></main>
@@ -140,6 +146,7 @@
 <script src="cities.js"></script>
 <script src="app.js"></script>
 <script src="editor.js"></script>
+<script src="sim.js"></script>
 <script src="grid.js"></script>
 <script src="grid-stations.js"></script>
 <script src="grid-lines.js"></script>

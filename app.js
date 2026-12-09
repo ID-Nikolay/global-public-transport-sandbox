@@ -222,6 +222,7 @@
     map.getSource('net').setData(d.net);
     map.getSource('st').setData(d.st);
     renderModes(); renderList(); applyFilter();
+    if (window.GPTSSim) window.GPTSSim.update();  // existing stations: who already lives near one
   }
 
   function summary(d, ts, note, refresh) {

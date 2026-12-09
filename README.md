@@ -30,12 +30,21 @@ A browser-based public transport sandbox built on real maps, covering the whole 
 - Rivers and fare zones: "Draw rivers" (`R`) and "Draw zones" (`Z`), then click grid points; they follow the grid (straight or 45°) and sit underneath lines and stations. Rivers have a name and a width, zones a name and a colour; drag the round handles of a selected river or zone to reshape it
 - Start from the real network: pick the types of line (S-Bahn, metro, light rail, tram) and "Build grid map" turns the city's real network into a grid map in about a second, which you can then change like any other. It finds the stations on each line's tracks, puts them in order (branches become their own lines in the same colour, rings are closed), merges stations that are one place under two names, gives the busy centre more room than the outskirts, and lays each line out the way printed metro maps are drawn: its real course is simplified into a few straight runs (straight or 45°), stations sit evenly spaced along them, and all lines are solved together so interchanges line up. A last tidy-up removes leftover bends. Where stations are missing from the data, a line is split rather than drawn across the gap. Rivers and zones you drew stay; undo brings back the previous map
 
+**Step 4: simulation (this version)**
+- Works on "Your plan" on the real map, for the starter cities
+- **People reached:** everyone living within walking distance of a planned station (500 m for metro, light rail and tram, 1 km for S-Bahn and regional rail). Each person counts once, at the nearest station. The station popup and the results show how many of them aren't near a station of the existing network today. Light circles on the map show the walking distance (switch them off under "Simulation")
+- **Riders a day:** a simple model you can follow. Riders grow with the people living near a station (more for metro than for tram), with how much the line connects to (the existing network, or enough of your plan to take people places) and with interchanges. People who already live near an existing station count less. Calibrated so the real Vienna U-Bahn comes out at its real ridership. The line card says why a line scores high or low
+- **Construction costs:** per km and per station, by how the line is built: tunnel, elevated, surface rail or tram in the street. Pick it on the line card, or leave "Automatic" (metro = tunnel, tram = street, others = surface). Interchange stations cost more; a new line also needs a depot and trains, an extension of an existing line doesn't. Figures are European averages from real projects, multiplied by a country factor (building costs in the UK and especially the US are much higher, in Russia lower)
+- **Sandbox or budget:** sandbox has no limits. Budget mode gives each city a starting budget (you can change it) and warns when the plan goes over
+- **Results table:** every line with length, stations, people reached, riders a day, cost and cost per daily rider, plus totals for the whole plan. Sort by any column, click a line to show it on the map
+- Budget settings and build types are part of the plan, so they're in the share link; the numbers are worked out again when the link is opened. "Download" adds the numbers to the GeoJSON
+
 **Next steps**
-1. Simulation: station catchment population, ridership estimates, construction costs, budget
+1. Simulation in the grid designer; yearly budget with fare income
 
 ## How it works
 
-There's no server and no build step. It's a static website (`index.html`, `style.css`, `app.js`, `editor.js`, `grid.js`, `grid-stations.js`, `grid-lines.js`, `grid-extras.js`, `grid-autogen.js`, `grid-export.js`, `network.js`, `cities.js`) hosted on GitHub Pages.
+There's no server and no build step. It's a static website (`index.html`, `style.css`, `app.js`, `editor.js`, `sim.js`, `grid.js`, `grid-stations.js`, `grid-lines.js`, `grid-extras.js`, `grid-autogen.js`, `grid-export.js`, `network.js`, `cities.js`) hosted on GitHub Pages.
 
 - Networks come from OpenStreetMap route relations (`route=train|subway|light_rail|tram`) via the public Overpass API.
 - Starter cities are prepared in advance: the **Update network data** workflow (GitHub → Actions) downloads OpenStreetMap region files from Geofabrik, extracts the rail routes with osmium (`scripts/build-data.mjs`) every Monday, whenever `cities.js` changes, or when you start it by hand. It saves one file per city in `data/`, so those cities open instantly and don't depend on the busy public servers. If Geofabrik can't be reached, the script falls back to the same region file on download.openstreetmap.fr, and a city that still fails is retried once after 5 minutes. A city that fails anyway keeps its previous data file.
@@ -45,8 +54,12 @@ There's no server and no build step. It's a static website (`index.html`, `style
 - Lines under construction or planned are drawn striped, with their stations. Lines whose service is suspended for works are still shown as normal lines (marked "Service suspended" in the list).
 - Trains are sorted into "S-Bahn / commuter rail" or "Other regional rail" using the `service` tag, `S1`-style line numbers and known network names (RER, Overground, Sprinter, LIRR, МЦД…). Long-distance and high-speed services are left out.
 
-To add a city, add a block to `cities.js` with its bounding box. The workflow then builds its data file automatically.
+- Population for the simulation comes from [WorldPop](https://www.worldpop.org) (2020, 100 m grid, constrained to built-up areas). The **Update population data** workflow (`scripts/build-population.mjs`) downloads each country file once, cuts out the area around each starter city, adds it up into cells of about 250 m and saves it as `data/population/<city>.json`. It runs when `cities.js` changes (only for cities without a file) or when you start it by hand.
+
+To add a city, add a block to `cities.js` with its bounding box and the country code of its population file (`pop: ['AUT']`). The workflows then build its data files automatically.
 
 ## Data and licence
 
 Network and map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), available under the Open Database License (ODbL). If you publish a modified version of the network data, it must stay under the ODbL.
+
+Population data © WorldPop (www.worldpop.org), School of Geography and Environmental Science, University of Southampton, available under the Creative Commons Attribution 4.0 licence (CC BY 4.0).
