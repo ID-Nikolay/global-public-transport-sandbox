@@ -56,6 +56,8 @@ There's no server and no build step. It's a static website (`index.html`, `style
 
 - Population for the simulation comes from [WorldPop](https://www.worldpop.org) (2020, 100 m grid, constrained to built-up areas). The **Update population data** workflow (`scripts/build-population.mjs`) downloads each country file once, cuts out the area around each starter city, adds it up into cells of about 250 m and saves it as `data/population/<city>.json`. It runs when `cities.js` changes (only for cities without a file) or when you start it by hand.
 
+When you change any of the site's own files, change the `?v=` number on the file links in `index.html` (e.g. to today's date). Otherwise browsers may keep old files for up to 10 minutes and mix them with new ones.
+
 To add a city, add a block to `cities.js` with its bounding box and the country code of its population file (`pop: ['AUT']`). The workflows then build its data files automatically.
 
 ## Data and licence
