@@ -275,6 +275,8 @@
   $('gTool').addEventListener('click', e => { const b = e.target.closest('.chip'); if (b) setTool(b.dataset.t); });
 
   // ---------- share links ----------
+  // a city's id, or "view" for an area loaded with "Load networks in the current map view"
+  const cityPart = () => (place && !place.startsWith('view:') ? place : 'view');
   // The drawing is compressed into the link: #vienna/grid=…
   let shared = false;      // looking at a shared map that isn't saved yet
   let pendingCode = null;  // map from a share link, opened when its city loads
@@ -301,13 +303,13 @@
       shared = true; past = []; future = []; sel = null;
       show(true); render(); fit();
     } catch { note('That share link is broken.'); }
-    history.replaceState(null, '', location.pathname + location.search + (place ? '#' + place : ''));
+    history.replaceState(null, '', location.pathname + location.search + (cityPart() !== 'view' ? '#' + cityPart() : ''));
     renderShareBar();
   }
   $('gShare').addEventListener('click', async () => {
     if (!Object.keys(doc.stations).length) { note('Draw something first.'); return; }
     try {
-      const url = location.origin + location.pathname + location.search + '#' + (place || 'view') + '/grid=' + await encode(doc);
+      const url = location.origin + location.pathname + location.search + '#' + cityPart() + '/grid=' + await encode(doc);
       $('gShareUrl').value = url; $('gShareBox').hidden = false;
       try { await navigator.clipboard.writeText(url); note('Link copied. Anyone with it can open a copy of this map.'); }
       catch { note('Copy the link below. Anyone with it can open a copy of this map.'); }
