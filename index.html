@@ -9,7 +9,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@600;700&family=Inter:wght@400;500;600&display=swap">
-<link rel="stylesheet" href="style.css?v=20261209g">
+<link rel="stylesheet" href="style.css?v=20261223a">
 </head>
 <!-- ?v=… on our own files: change it whenever a file changes, so browsers don't mix old and new files from their cache -->
 <body>
@@ -62,6 +62,9 @@
     <h2>Start from the real network</h2>
     <p class="gnote" id="gaIntro">Build a grid map from this city’s real lines, then change it as you like.</p>
     <div id="gaModes"></div>
+    <label class="gaslide" for="gaSimple">Layout</label>
+    <input id="gaSimple" type="range" min="0" max="100" step="5" value="20" aria-describedby="gaSlideEnds">
+    <div class="gaends" id="gaSlideEnds"><span>True to the real map</span><span>Simpler lines</span></div>
     <button id="gaBuild" class="ghost" type="button">Build grid map</button>
     <p class="gnote" id="gaNote" role="status" aria-live="polite"></p>
   </section>
@@ -144,16 +147,16 @@
 <main id="grid" aria-label="Grid designer"></main>
 
 <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
-<script src="network.js?v=20261209g"></script>
-<script src="cities.js?v=20261209g"></script>
-<script src="app.js?v=20261209g"></script>
-<script src="editor.js?v=20261209g"></script>
-<script src="sim.js?v=20261209g"></script>
-<script src="grid.js?v=20261209g"></script>
-<script src="grid-stations.js?v=20261209g"></script>
-<script src="grid-lines.js?v=20261209g"></script>
-<script src="grid-extras.js?v=20261209g"></script>
-<script src="grid-autogen.js?v=20261209g"></script>
-<script src="grid-export.js?v=20261209g"></script>
+<script src="network.js?v=20261223a"></script>
+<script src="cities.js?v=20261223a"></script>
+<script src="app.js?v=20261223a"></script>
+<script src="editor.js?v=20261223a"></script>
+<script src="sim.js?v=20261223a"></script>
+<script src="grid.js?v=20261223a"></script>
+<script src="grid-stations.js?v=20261223a"></script>
+<script src="grid-lines.js?v=20261223a"></script>
+<script src="grid-extras.js?v=20261223a"></script>
+<script src="grid-autogen.js?v=20261223a"></script>
+<script src="grid-export.js?v=20261223a"></script>
 </body>
 </html>

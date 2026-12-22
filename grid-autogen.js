@@ -35,6 +35,17 @@
     const lines = plan.lines.filter(l => l.stops.filter(id => plan.stations[id]).length > 1);
     return lines.length ? { stations: plan.stations, lines } : null;
   };
+  // Layout settings, from one slider: 0 = true to the real map, 1 = simpler lines.
+  //  fish:  how much the busy centre is enlarged against the outskirts (1 = not at all)
+  //  tol:   how far a straight run may stray from the real course (in typical links)
+  //  trueW: how much the tidy-up cares about links pointing their real way
+  //  hold:  how strongly stations are held near their real place
+  //  real:  how much real distances count against even spacing
+  let simple = 0.2;
+  try { const v = parseFloat(localStorage.getItem('gpts-grid-simple')); if (v >= 0 && v <= 1) simple = v; } catch { /* storage unavailable */ }
+  const TUNE = () => Object.assign({
+    fish: 0.85 - 0.3 * simple, tol: 0.3 + 1.2 * simple, trueW: 6 * (1 - simple), hold: 0.03, real: 0.2
+  }, window.GPTS_TUNE || {});
 
   // ---------- panel ----------
   function lineCounts(data, box) {
@@ -61,6 +72,11 @@
       `<label class="mode" title="${pl ? 'The lines you drew under “Your plan” on the real map' : 'Draw lines under “Your plan” on the real map to add them here'}"><input type="checkbox" data-ga="plan"${withPlan && pl ? ' checked' : ''}${pl ? '' : ' disabled'}><span class="sw" style="background:repeating-linear-gradient(90deg,#e4002b 0 6px,#0072bc 6px 12px)"></span>Your plan<span class="n">${pl ? pl.lines.length : 0}</span></label>`;
     $('gaBuild').disabled = false;
   }
+  $('gaSimple').value = Math.round(simple * 100);
+  $('gaSimple').addEventListener('input', e => {
+    simple = Math.max(0, Math.min(1, e.target.value / 100));
+    try { localStorage.setItem('gpts-grid-simple', String(simple)); } catch { /* storage unavailable */ }
+  });
   $('gaModes').addEventListener('change', e => {
     const m = e.target.dataset.ga; if (!m) return;
     if (m === 'plan') { withPlan = e.target.checked; return; }
@@ -133,14 +149,14 @@
       if (!ms.length) continue;
       // "Stratford High Street Platform 1", "Dalston Kingsland (Platform 2)" -> the station's own name
       const name = String(p.name).replace(/\s*[(,–-]?\s*\b(platforms?|gleis|quai|voie|bahnsteig)\s+[\w\s/&+]+\)?$/i, '').trim() || p.name;
-      raw.push({ name, modes: ms, xy: proj(f.geometry.coordinates) });
+      raw.push({ name, modes: ms, xy: proj(f.geometry.coordinates), ll: f.geometry.coordinates });
     }
     // stations of "Your plan" (anywhere, also outside the city's box); one on an
     // existing station is merged with it below and becomes an interchange
     const planRaw = new Map();   // plan station id -> index in raw
     if (plan) for (const l of plan.lines) for (const id of l.stops) {
       const s = plan.stations[id]; if (!s) continue;
-      if (!planRaw.has(id)) { planRaw.set(id, raw.length); raw.push({ name: s.name, modes: [], xy: proj([s.lon, s.lat]), plan: true }); }
+      if (!planRaw.has(id)) { planRaw.set(id, raw.length); raw.push({ name: s.name, modes: [], xy: proj([s.lon, s.lat]), ll: [s.lon, s.lat], plan: true }); }
       const r = raw[planRaw.get(id)];
       if (!r.modes.includes(l.mode)) r.modes.push(l.mode);
     }
@@ -172,9 +188,10 @@
       // a planned station joined to an existing one sits where the existing one is
       const real = g.filter(s => !s.plan), at = real.length ? real : g;
       const xy = [at.reduce((t, s) => t + s.xy[0], 0) / at.length, at.reduce((t, s) => t + s.xy[1], 0) / at.length];
+      const ll = [at.reduce((t, s) => t + s.ll[0], 0) / at.length, at.reduce((t, s) => t + s.ll[1], 0) / at.length];
       const name = (real.length ? real : g).map(s => s.name).sort((a, b) => a.length - b.length)[0];
       // realModes: what really stops here, for finding the stations on real tracks
-      return { name, modes: new Set(g.flatMap(s => s.modes)), realModes: new Set(real.flatMap(s => s.modes)), xy, pts: real.map(s => s.xy) };
+      return { name, modes: new Set(g.flatMap(s => s.modes)), realModes: new Set(real.flatMap(s => s.modes)), xy, ll, pts: real.map(s => s.xy) };
     });
     // index the station points in 250 m cells for quick lookups
     const CELL = 250, cells = new Map();
@@ -276,7 +293,9 @@
     for (const i of used) {
       const id = 's' + (doc.next++).toString(36);
       sid.set(i, id);
-      doc.stations[id] = { gx: pos.get(i)[0], gy: pos.get(i)[1], name: stations[i].name, type: served.get(i) > 1 ? 'interchange' : 'single' };
+      // (geo: the station's real place, for comparing the map with reality and for later features)
+      doc.stations[id] = { gx: pos.get(i)[0], gy: pos.get(i)[1], name: stations[i].name, type: served.get(i) > 1 ? 'interchange' : 'single',
+        geo: [+stations[i].ll[0].toFixed(5), +stations[i].ll[1].toFixed(5)] };
     }
     for (const o of out) {
       const L = o.info;
@@ -368,7 +387,7 @@
     for (const p of P.values()) {
       const dx = p[0] - cx, dy = p[1] - cy, r = Math.hypot(dx, dy);
       if (!r) continue;
-      const k = R * Math.pow(r / R, 0.55) / r;
+      const k = R * Math.pow(r / R, TUNE().fish) / r;
       p[0] = dx * k; p[1] = dy * k;
     }
     // links between neighbouring stops
@@ -422,7 +441,7 @@
       const pts = st.map(i => geo.get(i));
       let len = 0; for (let k = 1; k < pts.length; k++) len += Math.hypot(pts[k][0] - pts[k - 1][0], pts[k][1] - pts[k - 1][1]);
       // a piece may stray from the real course by about a link and a half
-      const brk = simplify(pts, Math.max(typical * 1.5, len * 0.04));
+      const brk = simplify(pts, Math.max(typical * TUNE().tol, len * TUNE().tol * 0.027));
       for (let r = 0; r < brk.length - 1; r++) {
         const i0 = brk[r], i1 = brk[r + 1];
         const [ux, uy] = dirOf(pts[i1][0] - pts[i0][0], pts[i1][1] - pts[i0][1]);
@@ -443,13 +462,13 @@
     const links = [];
     for (const [key, w] of want) {
       const [ux, uy] = (w.vx || w.vy) ? dirOf(w.vx, w.vy) : dirOf(geo.get(w.b)[0] - geo.get(w.a)[0], geo.get(w.b)[1] - geo.get(w.a)[1]);
-      const L = Math.min(Math.max(typical * 0.8 + realLen.get(key) * 0.2, MIN_D), typical * 2.5);
+      const L = Math.min(Math.max(typical * (1 - TUNE().real) + realLen.get(key) * TUNE().real, MIN_D), typical * 2.5);
       const n = ux && uy ? Math.max(minDiag, Math.round(L / Math.SQRT2)) : Math.max(minStep, Math.round(L));
       links.push([w.a, w.b, ux * n, uy * n]);
     }
     // ---- solve: every link as close as possible to its target step, every
     // station gently held near its real place (least squares, Gauss-Seidel) ----
-    const HOLD = 0.03;
+    const HOLD = TUNE().hold;
     const touch = new Map();
     for (const l of links) { for (const i of [l[0], l[1]]) { if (!touch.has(i)) touch.set(i, []); touch.get(i).push(l); } }
     for (let it = 0; it < 1500; it++) {
@@ -491,7 +510,7 @@
       taken.add(bx + ',' + by);
       res.set(i, [bx, by]);
     }
-    tidy(res, out, taken, Math.ceil(MIN_D - 0.3));
+    if (!TUNE().noTidy) tidy(res, out, taken, Math.ceil(MIN_D - 0.3), geo);
     return res;
   }
 
@@ -500,7 +519,7 @@
   // links that run straight or at exactly 45° (no bend needed in between),
   // lines that run straight through stations, and not too far from where the
   // station was. Repeated until nothing improves.
-  function tidy(res, out, taken, minGap) {
+  function tidy(res, out, taken, minGap, geo) {
     const start = new Map([...res].map(([i, p]) => [i, p.slice()]));
     const edges = new Map(), turns = [];
     for (const o of out) {
@@ -528,10 +547,19 @@
       const t = Math.abs(((d2 - d1) % 8 + 12) % 8 - 4); // 0 = straight on … 4 = back
       return [0, 1, 2.5, 6, 10][t];
     };
+    // how far a link points away from its real direction, beyond what rounding
+    // to 0°/45° needs (22.5°): moves must not make the map less true
+    const realAng = new Map(E.map(e => [e, Math.atan2(geo.get(e[1])[1] - geo.get(e[0])[1], geo.get(e[1])[0] - geo.get(e[0])[0])]));
+    const offTrue = (e, pa, pb) => {
+      let dd = Math.abs(Math.atan2(pb[1] - pa[1], pb[0] - pa[0]) - realAng.get(e)) * 180 / Math.PI;
+      if (dd > 180) dd = 360 - dd;
+      return Math.max(0, dd - 22.5) / 22.5;
+    };
     const local = i => {
       let c = 0;
-      for (const [a, b] of edgesOf.get(i) || []) {
-        const pa = res.get(a), pb = res.get(b);
+      for (const e of edgesOf.get(i) || []) {
+        const [a, b] = e, pa = res.get(a), pb = res.get(b);
+        c += offTrue(e, pa, pb) * TUNE().trueW;
         c += bent(pa, pb) * 5;
         // very long links on a crowded map are fine, links of one cell are cramped
         if (Math.max(Math.abs(pa[0] - pb[0]), Math.abs(pa[1] - pb[1])) < 2) c += 1;
