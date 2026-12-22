@@ -352,6 +352,54 @@ out;`;
     };
   }
 
+  // One place, two names: "Praterstern" (metro, tram) and "Wien Praterstern"
+  // (S-Bahn) are one station. Entries up to 350 m apart are joined when their
+  // names are the same without station words ("Bahnhof", "station") and without
+  // a place name in front. A place name is a beginning that at least 4 stations
+  // share ("Wien", "Frankfurt (Main)"). Not joined: "North Acton" and "Acton",
+  // and stations that one and the same line stops at one after the other.
+  // list: [{ name, lon, lat, planned, lines: Set }] -> groups of indexes
+  const DIRECTION = /^(north|south|east|west|upper|lower|old|new|high|neu|neue|neuer|alt|alte|alter|ober|unter|nord|süd|ost|noord|zuid|oost|oud|nieuw|нов\p{L}*|стар\p{L}*|верх\p{L}*|ниж\p{L}*)$/u;
+  function samePlace(list) {
+    const words = n => String(n).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim().split(' ').filter(w => !/^(bahnhof|bf|bhf|station|s|u)$/.test(w));
+    const W = list.map(s => words(s.name));
+    const starts = new Map(); // beginning -> names that have it
+    list.forEach((s, i) => { for (let k = 1; k < W[i].length && k <= 3; k++) { const p = W[i].slice(0, k).join(' '); if (!starts.has(p)) starts.set(p, new Set()); starts.get(p).add(W[i].join(' ')); } });
+    const same = (a, b) => {
+      if (!a.length || !b.length) return false;
+      if (a.length > b.length) [a, b] = [b, a];
+      const front = b.slice(0, b.length - a.length);
+      if (a.join(' ') !== b.slice(front.length).join(' ')) return false;
+      return !front.length || (!front.some(w => DIRECTION.test(w)) && (starts.get(front.join(' ')) || new Set()).size >= 4);
+    };
+    const group = list.map((_, i) => [i]), at = new Map(), C = 0.006;
+    list.forEach((s, i) => { const k = Math.floor(s.lon / C) + ':' + Math.floor(s.lat / C); if (!at.has(k)) at.set(k, []); at.get(k).push(i); });
+    const pairs = [];
+    list.forEach((s, i) => {
+      const cx = Math.floor(s.lon / C), cy = Math.floor(s.lat / C);
+      for (let x = cx - 1; x <= cx + 1; x++) for (let y = cy - 1; y <= cy + 1; y++) for (const j of at.get(x + ':' + y) || []) {
+        if (j <= i || s.planned !== list[j].planned || !same(W[i], W[j])) continue;
+        const d = nearestOnSeg([s.lon, s.lat], [list[j].lon, list[j].lat], [list[j].lon, list[j].lat]).d;
+        if (d <= 350) pairs.push([d, i, j]);
+      }
+    });
+    for (const [, i, j] of pairs.sort((a, b) => a[0] - b[0])) {
+      const a = group[i], b = group[j];
+      if (a === b || a.some(u => b.some(v => [...list[u].lines].some(k => list[v].lines.has(k))))) continue;
+      a.push(...b); for (const v of b) group[v] = a;
+    }
+    return [...new Set(group)];
+  }
+
+  // The name of a joined station: the shortest one ("Praterstern"), if possible
+  // without a station word ("Den Haag Moerwijk", not "Station Moerwijk"), and
+  // with the town where the short one says too little ("Wien Hauptbahnhof").
+  function placeName(names) {
+    const vague = n => /^(hauptbahnhof|hbf|centraal|central|centrum|nord|noord|süd|zuid|ost|oost|west)$/i.test(n.replace(/\b(station|bahnhof)\b/gi, '').trim());
+    const cost = n => n.length + (vague(n) ? 1000 : 0) + (/(^|\s)(station|bahnhof|bf|bhf)($|\s)/i.test(n) ? 500 : 0);
+    return names.slice().sort((a, b) => cost(a) - cost(b))[0];
+  }
+
   // opts.sbahnTracks: names of construction / planned tracks that belong to the
   // S-Bahn (set per city in cities.js), e.g. ['Verbindungsbahn'] in Vienna.
   function processData(json, opts) {
@@ -516,12 +564,20 @@ out;`;
     }
     const stations = [], pills = [];
     const pillsOf = stationPills(wayGeo, wayLines, waySlots, lines, stopLines);
-    for (const [name, list] of byName) for (const c of list) {
+    const places = [...byName].flatMap(([name, list]) => list.map(c => ({ ...c, name, lon: c.x / c.k, lat: c.y / c.k, planned: !c.active,
+      lines: new Set(c.stops.flatMap(n => [...(stopLines.get(n.id) || [])])) })));
+    for (const g of samePlace(places)) {
+      const parts = g.map(i => places[i]);
+      const name = placeName(parts.map(p => p.name));
+      const c = { x: 0, y: 0, k: parts.length, modes: new Set(parts.flatMap(p => [...p.modes])), active: parts.some(p => p.active), plan: parts.map(p => p.plan).find(Boolean) || '', stops: parts.flatMap(p => p.stops) };
+      for (const p of parts) { c.x += p.lon; c.y += p.lat; }
       const ms = [...c.modes].sort((a, b) => M[b].sort - M[a].sort);
       const status = c.active ? '' : (c.plan || 'construction');
       const ps = pillsOf(c.stops);
       const props = { name, mode: ms[0], color: M[ms[0]].color, modes: ms.join(','), status, big: ms.length > 1 || ms[0] === 'sbahn' || ms[0] === 'metro' ? 1 : 0 };
       if (ps) props.pill = 1;
+      // the places of its parts, for finding the station on each line's tracks (grid designer)
+      if (parts.length > 1) props.parts = parts.map(p => [+p.lon.toFixed(5), +p.lat.toFixed(5)]);
       stations.push({ type: 'Feature', properties: props, geometry: { type: 'Point', coordinates: [+(c.x / c.k).toFixed(5), +(c.y / c.k).toFixed(5)] } });
       if (!ps) continue;
       for (const p of ps.pills) pills.push({ type: 'Feature', properties: { name, modes: props.modes, status, k: p.k, c2: p.c2, b: p.b }, geometry: { type: 'Point', coordinates: p.at } });
@@ -530,5 +586,5 @@ out;`;
     return { net: { type: 'FeatureCollection', features }, st: { type: 'FeatureCollection', features: stations }, sp: { type: 'FeatureCollection', features: pills }, lines: [...lines.values()] };
   }
 
-  root.GPTSNet = { OVERPASS, MODES, M, STATUS, isPlanned, classify, routeInfo, plannedWay, plannedStation, buildQuery, processData };
+  root.GPTSNet = { OVERPASS, MODES, M, STATUS, isPlanned, classify, routeInfo, plannedWay, plannedStation, buildQuery, processData, samePlace, placeName };
 })(typeof window !== 'undefined' ? window : globalThis);

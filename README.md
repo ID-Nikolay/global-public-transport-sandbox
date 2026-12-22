@@ -51,6 +51,7 @@ There's no server and no build step. It's a static website (`index.html`, `style
 - "Load networks in the current map view" asks Overpass live from your browser, so it works for any city.
 - Every line that reaches the wider area around a city is kept with its full length, so the whole regional network shows up (e.g. Frankfurt's S-Bahn runs all the way to Wiesbaden and Mainz). Neighbouring region files are listed per city in `cities.js`.
 - Lines that share a track are drawn side by side instead of on top of each other.
+- A place with two names is one station: "Praterstern" (metro, tram) and "Wien Praterstern" (S-Bahn) are joined when they are up to 350 m apart and their names differ only by the town or a word like "Bahnhof".
 - Lines under construction or planned are drawn striped, with their stations. Lines whose service is suspended for works are still shown as normal lines (marked "Service suspended" in the list).
 - Trains are sorted into "S-Bahn / commuter rail" or "Other regional rail" using the `service` tag, `S1`-style line numbers and known network names (RER, Overground, Sprinter, LIRR, МЦД…). Long-distance and high-speed services are left out.
 
