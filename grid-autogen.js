@@ -149,7 +149,8 @@
       if (!ms.length) continue;
       // "Stratford High Street Platform 1", "Dalston Kingsland (Platform 2)" -> the station's own name
       const name = String(p.name).replace(/\s*[(,–-]?\s*\b(platforms?|gleis|quai|voie|bahnsteig)\s+[\w\s/&+]+\)?$/i, '').trim() || p.name;
-      raw.push({ name, modes: ms, xy: proj(f.geometry.coordinates), ll: f.geometry.coordinates });
+      // (a station joined from several entries has each entry's place in `parts`; they are joined again below)
+      for (const ll of p.parts || [f.geometry.coordinates]) raw.push({ name, modes: ms, xy: proj(ll), ll });
     }
     // stations of "Your plan" (anywhere, also outside the city's box); one on an
     // existing station is merged with it below and becomes an interchange
